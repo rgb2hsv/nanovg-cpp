@@ -1,5 +1,6 @@
 // Consumer smoke test: core C++ API, stable C API, GL backend headers (with GLEW) and the Vulkan backend.
 #include <GL/glew.h>
+#include <GLFW/glfw3.h>
 #include <cmath>
 #include <cstdio>
 #include <nanovg.hpp>
@@ -15,6 +16,13 @@ int main()
     }
     // Link check for the nanovg_vk component; no Vulkan device is created.
     volatile auto createVk = &nvgCreateVk;
+    // GLFW component: the version query needs no display.
+    int major = 0, minor = 0, rev = 0;
+    glfwGetVersion(&major, &minor, &rev);
+    if (major != 3) {
+        std::puts("unexpected GLFW version");
+        return 1;
+    }
     std::printf("nanovg test_package OK (%p)\n", reinterpret_cast<void*>(createVk));
     return 0;
 }

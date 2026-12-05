@@ -11,9 +11,9 @@ class NanovgCppConan(ConanFile):
     url = "https://github.com/rgb2hsv/nanovg-cpp"
     package_type = "static-library"
     settings = "os", "arch", "compiler", "build_type"
-    options = {"fPIC": [True, False], "fast_sqrt": [True, False], "with_vulkan": [True, False]}
-    default_options = {"fPIC": True, "fast_sqrt": True, "with_vulkan": True}
-    exports_sources = "CMakeLists.txt", "src/*", "LICENSE.txt", "external/glew/src/glew.c", "external/glew/include/*", "external/glew/LICENSE.txt"
+    options = {"fPIC": [True, False], "fast_sqrt": [True, False], "with_vulkan": [True, False], "with_glfw": [True, False]}
+    default_options = {"fPIC": True, "fast_sqrt": True, "with_vulkan": True, "with_glfw": True}
+    exports_sources = "CMakeLists.txt", "src/*", "LICENSE.txt", "external/glew/src/glew.c", "external/glew/include/*", "external/glew/LICENSE.txt", "external/glfw/*"
 
     def config_options(self):
         if self.settings.os == "Windows":
@@ -37,6 +37,7 @@ class NanovgCppConan(ConanFile):
         tc.cache_variables["NANOVG_USE_CONAN"] = True
         tc.cache_variables["NANOVG_BUILD_VULKAN"] = bool(self.options.with_vulkan)
         tc.cache_variables["NVG_FAST_SQRT"] = bool(self.options.fast_sqrt)
+        tc.cache_variables["NANOVG_PACKAGE_GLFW"] = bool(self.options.with_glfw)
         tc.generate()
         CMakeDeps(self).generate()
 
@@ -66,6 +67,20 @@ class NanovgCppConan(ConanFile):
         glew.libs = ["nanovg_glew"]
         glew.defines = ["GLEW_STATIC"]
         glew.requires = ["opengl::opengl"]
+
+        if self.options.with_glfw:
+            # GLFW (static) from external/glfw, X11 backend on Linux.
+            glfw = self.cpp_info.components["glfw"]
+            glfw.set_property("cmake_target_name", "nanovg::glfw")
+            glfw.set_property("cmake_target_aliases", ["glfw"])
+            glfw.libs = ["glfw3"]
+            glfw.requires = ["opengl::opengl"]
+            if self.settings.os in ("Linux", "FreeBSD"):
+                glfw.system_libs = ["X11", "Xrandr", "Xinerama", "Xcursor", "Xi", "Xext", "dl", "pthread", "m", "rt"]
+            elif self.settings.os == "Macos":
+                glfw.frameworks = ["Cocoa", "IOKit", "CoreFoundation", "CoreVideo", "QuartzCore"]
+            elif self.settings.os == "Windows":
+                glfw.system_libs = ["gdi32", "user32", "shell32"]
 
         if self.options.with_vulkan:
             vk = self.cpp_info.components["nanovg_vk"]
