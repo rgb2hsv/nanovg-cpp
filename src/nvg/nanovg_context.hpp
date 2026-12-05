@@ -95,6 +95,7 @@ struct State {
     float alpha;
     std::array<float, 6> xform;
     Scissor scissor;
+    ScissorBounds scissorBounds;  // the rectangle last given to scissor(), saved and restored with the state
     float fontSize;
     float letterSpacing;
     float lineHeight;
@@ -151,7 +152,6 @@ protected:
     size_t fillTriCount;
     size_t strokeTriCount;
     size_t textTriCount;
-    ScissorBounds scissor;
     std::vector<State> states;
     std::shared_ptr<PathCache> cache;
     // Alpha textures holding text inner-shadow masks, one per inner-shadowed text() call in a frame.

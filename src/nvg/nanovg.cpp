@@ -141,7 +141,6 @@ ContextImpl::ContextImpl(const Params& params) : params(params)
     fontImages[0] = params.renderCreateTexture(params.userPtr, static_cast<int>(Texture::Alpha), fontParams.width, fontParams.height, 0, nullptr);
     if (fontImages[0] == 0) throw std::runtime_error("Could not create font texture");
     fontImageIdx = 0;
-    scissor = ScissorBounds{0.0f, 0.0f, -1.0f, -1.0f};
 }
 
 Color rgb(unsigned char r, unsigned char g, unsigned char b)
@@ -434,6 +433,7 @@ void Context::reset()
 
     state.scissor.extent[0] = -1.0f;
     state.scissor.extent[1] = -1.0f;
+    state.scissorBounds = ScissorBounds{0.0f, 0.0f, -1.0f, -1.0f};
 
     state.fontSize = 16.0f;
     state.letterSpacing = 0.0f;
@@ -452,7 +452,7 @@ void Context::reset()
 // State setting
 const ScissorBounds& Context::currentScissor() const
 {
-    return mImpl->scissor;
+    return mImpl->topState().scissorBounds;
 }
 
 void Context::shapeAntiAlias(int enabled)
@@ -884,7 +884,7 @@ Paint Context::imagePattern(float cx, float cy, float w, float h, float angle, i
 void Context::scissor(float x, float y, float w, float h)
 {
     State& state = mImpl->topState();
-    mImpl->scissor = ScissorBounds{x, y, w, h};
+    state.scissorBounds = ScissorBounds{x, y, w, h};
     w = detail::maxf(0.0f, w);
     h = detail::maxf(0.0f, h);
 
@@ -933,6 +933,7 @@ void Context::resetScissor()
     state.scissor = Scissor{};
     state.scissor.extent[0] = -1.0f;
     state.scissor.extent[1] = -1.0f;
+    state.scissorBounds = ScissorBounds{0.0f, 0.0f, -1.0f, -1.0f};
 }
 
 // Global composite operation.
