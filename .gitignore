@@ -31,3 +31,5 @@ third_party/
 
 ## xcode specific
 *xcuserdata*
+CMakeUserPresets.json
+test_package/build/
