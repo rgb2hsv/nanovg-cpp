@@ -37,15 +37,23 @@ set(NVG_SRC_DIR "${SRC_DIR}/nvg")
 set(NVG_STABLE_DIR "${NVG_SRC_DIR}/stable")
 set(NVG_THIRD_PARTY_DIR "${SRC_DIR}/thirdParty")
 # stb_image / stb_image_write / stb_truetype come from the external/stb submodule (https://github.com/nothings/stb).
-set(NVG_STB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/stb")
-if(NOT EXISTS "${NVG_STB_DIR}/stb_image.h")
-	message(FATAL_ERROR "external/stb is missing: run `git submodule update --init external/stb`.")
+# Conan packaging (conanfile.py sets this ON): stb, the Vulkan headers and GLEW come from find_package; the
+# submodules, examples and shader tooling are skipped.
+option(NANOVG_USE_CONAN "Take dependencies from find_package (Conan) instead of the external/ submodules" OFF)
+if(NANOVG_USE_CONAN)
+	set(NVG_STB_DIR "")
+else()
+	set(NVG_STB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/stb")
+	if(NOT EXISTS "${NVG_STB_DIR}/stb_image.h")
+		message(FATAL_ERROR "external/stb is missing: run `git submodule update --init external/stb`.")
+	endif()
 endif()
 file(GLOB SRCS ${NVG_SRC_DIR}/*.cpp)
 file(GLOB HDRS ${NVG_SRC_DIR}/*.h ${NVG_SRC_DIR}/*.hpp ${NVG_THIRD_PARTY_DIR}/*.h ${NVG_THIRD_PARTY_DIR}/*.hpp)
+if(NOT NANOVG_USE_CONAN)
+	list(APPEND HDRS "${NVG_STB_DIR}/stb_image.h" "${NVG_STB_DIR}/stb_truetype.h")
+endif()
 list(APPEND HDRS
-	"${NVG_STB_DIR}/stb_image.h"
-	"${NVG_STB_DIR}/stb_truetype.h"
 	"${NVG_STABLE_DIR}/nanovg.h"
 	"${NVG_STABLE_DIR}/nanovg_gl.h"
 	"${NVG_STABLE_DIR}/nanovg_gl_utils.h"
@@ -65,6 +73,32 @@ else()
 endif()
 if(MSVC)
 	target_compile_options(${PROJECT_NAME} PRIVATE /W4)
+endif()
+
+if(NANOVG_USE_CONAN)
+	find_package(stb REQUIRED CONFIG)
+	find_package(OpenGL REQUIRED)
+	target_link_libraries(${PROJECT_NAME} PUBLIC stb::stb)
+	# GLEW 2.3.1 from the external/glew submodule, packaged as its own static library (nanovg::glew) so that every
+	# Conan consumer of nanovg-cpp shares one GLEW.
+	add_library(nanovg_glew STATIC external/glew/src/glew.c)
+	target_include_directories(nanovg_glew PUBLIC external/glew/include)
+	target_compile_definitions(nanovg_glew PUBLIC GLEW_STATIC)
+	target_link_libraries(nanovg_glew PUBLIC OpenGL::GL)
+	install(DIRECTORY external/glew/include/GL DESTINATION include)
+	set(TARGETS ${PROJECT_NAME} nanovg_glew)
+	if(NANOVG_BUILD_VULKAN)
+		find_package(VulkanHeaders REQUIRED CONFIG)
+		add_library(nanovg_vk "${NVG_STABLE_DIR}/nanovg_vk.cpp")
+		list(APPEND TARGETS nanovg_vk)
+		target_link_libraries(nanovg_vk PUBLIC ${PROJECT_NAME} Vulkan::Headers)
+		target_compile_features(nanovg_vk PRIVATE cxx_std_20)
+		if(MSVC)
+			target_compile_options(nanovg_vk PRIVATE /W4)
+		endif()
+	endif()
+	install(TARGETS ${TARGETS} LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+	return()
 endif()
 
 find_package(glfw3 CONFIG QUIET)
