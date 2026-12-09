@@ -29,6 +29,31 @@ void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float he
 // renderDemo() calls this for the top part of the window: the classic NanoVG demo, one labeled tile per feature.
 void renderClassicDemo(NVGcontext* vg, float x, float y, float width, float height, float mx, float my, float t, int blowup, DemoData* data);
 
+// Frosted-glass panels for the examples that blur a render of the window (example_stable_fbo, example_stable_vk
+// --frosted). The blurred image is kept between refreshes; when to refresh is the application's decision, here a
+// fixed interval. Initialize with frostedInit.
+typedef struct FrostedState {
+    int type;          // enum NVGblurType, cycled with B
+    double interval;   // seconds between refreshes; 0 = every frame. [ and ] halve / double it.
+    double lastRefresh;
+    int force;         // refresh on the next frame (new images, type change)
+    int blursThisWindow;
+    double windowStart;
+    float blursPerSecond;  // measured over the last whole second
+} FrostedState;
+void frostedInit(FrostedState* f);
+// Nonzero when the blurred image should be recomputed this frame.
+int frostedRefreshDue(const FrostedState* f, double t);
+// Records a refresh done at time t.
+void frostedRefreshed(FrostedState* f, double t);
+// Updates blursPerSecond; call once per frame.
+void frostedTick(FrostedState* f, double t);
+// Handles B, [ and ] (GLFW key codes). Returns nonzero if the key was one of them.
+int frostedKey(FrostedState* f, int key);
+// Draws three panels filled with nvgBackdropPattern(blurred), tinted, labeled with the filter, interval and rate.
+// blurred == 0 draws them untextured with "blur not supported".
+void renderFrostedPanels(NVGcontext* vg, float width, float height, int blurred, const FrostedState* f);
+
 // Reads back the current GL framebuffer (GL examples only). With compare, diffs against an existing file of the
 // same name. Returns 0 on mismatch.
 int saveScreenShot(int w, int h, int premult, const char* name, int compare);

@@ -1027,6 +1027,91 @@ void freeDemoData(NVGcontext* vg, DemoData* data)
         for (i = 0; i < 3; i++) nvgDeleteImage(vg, data->blurred[i]);
 }
 
+void frostedInit(FrostedState* f)
+{
+    memset(f, 0, sizeof(*f));
+    f->type = NVG_BLUR_GAUSSIAN;
+    f->interval = 0.2;
+    f->lastRefresh = -1e9;
+    f->force = 1;
+}
+
+int frostedRefreshDue(const FrostedState* f, double t)
+{
+    return f->force || t - f->lastRefresh >= f->interval;
+}
+
+void frostedRefreshed(FrostedState* f, double t)
+{
+    f->lastRefresh = t;
+    f->force = 0;
+    f->blursThisWindow++;
+}
+
+void frostedTick(FrostedState* f, double t)
+{
+    if (t - f->windowStart < 1.0) return;
+    f->blursPerSecond = (float)(f->blursThisWindow / (t - f->windowStart));
+    f->blursThisWindow = 0;
+    f->windowStart = t;
+}
+
+int frostedKey(FrostedState* f, int key)
+{
+    if (key == 66) {  // GLFW_KEY_B (GLFW key codes are ASCII for these)
+        f->type = (f->type + 1) % 3;
+        f->force = 1;
+    } else if (key == 91) {  // GLFW_KEY_LEFT_BRACKET
+        f->interval = f->interval > 1.0 / 60.0 ? f->interval * 0.5 : 0.0;
+    } else if (key == 93) {  // GLFW_KEY_RIGHT_BRACKET
+        f->interval = f->interval > 0.0 ? (f->interval * 2.0 < 8.0 ? f->interval * 2.0 : 8.0) : 1.0 / 60.0;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+void renderFrostedPanels(NVGcontext* vg, float width, float height, int blurred, const FrostedState* f)
+{
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    const float pw = width * 0.26f, ph = height * 0.22f, gap = (width - 3 * pw) / 4;
+    char interval[32], rate[48];
+    const char* lines[3];
+    int i;
+    if (f->interval > 0)
+        snprintf(interval, sizeof(interval), "refresh every %.3g s", f->interval);
+    else
+        snprintf(interval, sizeof(interval), "refresh every frame");
+    snprintf(rate, sizeof(rate), "%.1f blurs in the last second", f->blursPerSecond);
+    lines[0] = blurred != 0 ? names[f->type % 3] : "blur not supported";
+    lines[1] = interval;
+    lines[2] = rate;
+    for (i = 0; i < 3; i++) {
+        const float x = gap + i * (pw + gap), y = height * 0.30f + (i - 1) * height * 0.06f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, pw, ph, 14.0f);
+        if (blurred != 0) {
+            nvgFillPaint(vg, nvgBackdropPattern(vg, blurred, 1.0f));
+            nvgFill(vg);
+        }
+        nvgFillColor(vg, nvgRGBA(255, 255, 255, 64));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 140));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+        nvgFontFace(vg, "sans-bold");
+        nvgFontSize(vg, 20.0f);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        nvgFillColor(vg, nvgRGBA(20, 20, 30, 230));
+        nvgText(vg, x + 16, y + 14, lines[i], NULL);
+        if (i == 0) {
+            nvgFontFace(vg, "sans");
+            nvgFontSize(vg, 15.0f);
+            nvgText(vg, x + 16, y + 44, "B: filter   [ / ]: refresh interval", NULL);
+        }
+    }
+}
+
 void drawParagraph(NVGcontext* vg, float x, float y, float width, float height, float mx, float my)
 {
     NVGtextRow rows[3];

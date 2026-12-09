@@ -89,24 +89,12 @@ struct Frosted {
     GlUtilsFramebuffer* backdrop = nullptr;  // window-sized render of the scene
     int blurred = 0;                         // half-size blur of backdrop, kept between refreshes
     int width = 0, height = 0;               // framebuffer size both were made for
-    int type = 0;                            // nvg::BlurType, cycled with B
-    double interval = 0.2;                   // seconds between refreshes; 0 = every frame. [ and ] halve / double.
-    double lastRefresh = -1e9;
-    bool force = true;                       // refresh on the next frame (resize, type change)
-    int blursThisWindow = 0;                 // blurs counted since windowStart
-    double windowStart = 0;
-    float blursPerSecond = 0;
+    FrostedState state;                      // filter, refresh interval and rate (demo.hpp)
 };
 
 static Frosted frosted;
 static int screenshot = 0;
 static int blowup = 0;
-
-static const char* blurTypeName(int type)
-{
-    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
-    return names[type % 3];
-}
 
 // What the panels sit on: the demo plus the FBO pattern stripes and rounded rect.
 static void drawScene(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, float my, float winWidth, float winHeight, float t, DemoData& data)
@@ -150,10 +138,10 @@ static bool refreshFrosted(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, f
         frosted.blurred = vg.createImageRGBA(std::max(1, fbWidth / 2), std::max(1, fbHeight / 2), static_cast<int>(nvg::ImageFlags::Flipy | nvg::ImageFlags::Premultiplied), nullptr);
         frosted.width = fbWidth;
         frosted.height = fbHeight;
-        frosted.force = true;
+        frosted.state.force = true;
     }
     if (frosted.backdrop == nullptr || frosted.blurred == 0) return false;
-    if (!frosted.force && t - frosted.lastRefresh < frosted.interval) return true;
+    if (!frostedRefreshDue(frosted.state, t)) return true;
 
     nvgluBindFramebuffer(frosted.backdrop);
     glViewport(0, 0, fbWidth, fbHeight);
@@ -165,49 +153,11 @@ static bool refreshFrosted(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, f
     nvgluBindFramebuffer(NULL);
 
     nvg::BlurParams params;
-    params.type = static_cast<nvg::BlurType>(frosted.type);
+    params.type = static_cast<nvg::BlurType>(frosted.state.type);
     params.radius = 12.0f * pxRatio;  // in backdrop pixels
     if (!vg.blurImage(frosted.backdrop->image, frosted.blurred, params)) return false;
-    frosted.lastRefresh = t;
-    frosted.force = false;
-    frosted.blursThisWindow++;
+    frostedRefreshed(frosted.state, t);
     return true;
-}
-
-static void drawFrostedPanels(nvg::Context& vg, float winWidth, float winHeight, bool blurOk)
-{
-    const float pw = winWidth * 0.26f, ph = winHeight * 0.22f, gap = (winWidth - 3 * pw) / 4;
-    char interval[32], rate[48];
-    if (frosted.interval > 0)
-        snprintf(interval, sizeof(interval), "refresh every %.3g s", frosted.interval);
-    else
-        snprintf(interval, sizeof(interval), "refresh every frame");
-    snprintf(rate, sizeof(rate), "%.1f blurs in the last second", frosted.blursPerSecond);
-    const char* lines[3] = {blurOk ? blurTypeName(frosted.type) : "blur not supported", interval, rate};
-    for (int i = 0; i < 3; i++) {
-        const float x = gap + i * (pw + gap), y = winHeight * 0.30f + (i - 1) * winHeight * 0.06f;
-        vg.beginPath();
-        vg.roundedRect(x, y, pw, ph, 14.0f);
-        if (blurOk) {
-            vg.fillPaint(vg.backdropPattern(frosted.blurred, 1.0f));
-            vg.fill();
-        }
-        vg.fillColor(nvg::rgba(255, 255, 255, 64));
-        vg.fill();
-        vg.strokeColor(nvg::rgba(255, 255, 255, 140));
-        vg.strokeWidth(1.0f);
-        vg.stroke();
-        vg.fontFace("sans-bold");
-        vg.fontSize(20.0f);
-        vg.textAlign(static_cast<int>(nvg::Align::Left | nvg::Align::Top));
-        vg.fillColor(nvg::rgba(20, 20, 30, 230));
-        vg.text(x + 16, y + 14, lines[i], nullptr);
-        if (i == 0) {
-            vg.fontFace("sans");
-            vg.fontSize(15.0f);
-            vg.text(x + 16, y + 44, "B: filter   [ / ]: refresh interval", nullptr);
-        }
-    }
 }
 
 void errorcb(int error, const char* desc)
@@ -224,12 +174,7 @@ static void key(NvgWindow* window, int key, int scancode, int action, int mods, 
     if (action != NVG_PRESS) return;
     if (key == NVG_KEY_S) screenshot = 1;
     if (key == NVG_KEY_SPACE) blowup = !blowup;
-    if (key == NVG_KEY_B) {
-        frosted.type = (frosted.type + 1) % 3;
-        frosted.force = true;
-    }
-    if (key == NVG_KEY_LEFT_BRACKET) frosted.interval = frosted.interval > 1.0 / 60.0 ? frosted.interval * 0.5 : 0.0;
-    if (key == NVG_KEY_RIGHT_BRACKET) frosted.interval = frosted.interval > 0.0 ? std::min(frosted.interval * 2.0, 8.0) : 1.0 / 60.0;
+    frostedKey(frosted.state, key);
 }
 
 // Usage: example_fbo [--blur-interval S] [--dump S]
@@ -252,7 +197,7 @@ int main(int argc, char** argv)
 
     for (int a = 1; a < argc; a++) {
         if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
-            frosted.interval = std::max(0.0, atof(argv[++a]));
+            frosted.state.interval = std::max(0.0, atof(argv[++a]));
         } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
             dumpAt = atof(argv[++a]);
         } else {
@@ -347,11 +292,7 @@ int main(int argc, char** argv)
 
         renderPattern(vg, fb, static_cast<float>(t), pxRatio);
         const bool blurOk = refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, data);
-        if (t - frosted.windowStart >= 1.0) {
-            frosted.blursPerSecond = static_cast<float>(frosted.blursThisWindow / (t - frosted.windowStart));
-            frosted.blursThisWindow = 0;
-            frosted.windowStart = t;
-        }
+        frostedTick(frosted.state, t);
 
         // Update and render
         glViewport(0, 0, fbWidth, fbHeight);
@@ -360,7 +301,7 @@ int main(int argc, char** argv)
 
         vg.beginFrame(static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio);
         drawScene(vg, fb, (float)mx, (float)my, static_cast<float>(winWidth), static_cast<float>(winHeight), static_cast<float>(t), data);
-        drawFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk);
+        renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? frosted.blurred : 0, frosted.state);
 
         renderGraph(vg, 5, 5, fps);
         renderGraph(vg, 5 + 200 + 5, 5, cpuGraph);
@@ -379,7 +320,7 @@ int main(int argc, char** argv)
         for (i = 0; i < n; i++) updateGraph(gpuGraph, gpuTimes[i]);
 
         if (dumpAt >= 0 && t >= dumpAt) {
-            printf("%s, %.1f blurs in the last second\n", blurOk ? blurTypeName(frosted.type) : "blur not supported", frosted.blursPerSecond);
+            printf("blur type %d, %.1f blurs in the last second\n", blurOk ? frosted.state.type : -1, frosted.state.blursPerSecond);
             screenshot = 1;
             nvgwin_set_should_close(window, 1);
         }

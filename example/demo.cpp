@@ -1,4 +1,5 @@
 #include "demo.hpp"
+#include "nvg_input.hpp"
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -1024,6 +1025,78 @@ void freeDemoData(nvg::Context& vg, DemoData& data)
     if (data.ninePatch != 0) vg.deleteImage(data.ninePatch);
     if (data.blurOk)
         for (int b : data.blurred) vg.deleteImage(b);
+}
+
+bool frostedRefreshDue(const FrostedState& f, double t)
+{
+    return f.force || t - f.lastRefresh >= f.interval;
+}
+
+void frostedRefreshed(FrostedState& f, double t)
+{
+    f.lastRefresh = t;
+    f.force = false;
+    f.blursThisWindow++;
+}
+
+void frostedTick(FrostedState& f, double t)
+{
+    if (t - f.windowStart < 1.0) return;
+    f.blursPerSecond = static_cast<float>(f.blursThisWindow / (t - f.windowStart));
+    f.blursThisWindow = 0;
+    f.windowStart = t;
+}
+
+bool frostedKey(FrostedState& f, int key)
+{
+    if (key == NVG_KEY_B) {
+        f.type = (f.type + 1) % 3;
+        f.force = true;
+    } else if (key == NVG_KEY_LEFT_BRACKET) {
+        f.interval = f.interval > 1.0 / 60.0 ? f.interval * 0.5 : 0.0;
+    } else if (key == NVG_KEY_RIGHT_BRACKET) {
+        f.interval = f.interval > 0.0 ? std::min(f.interval * 2.0, 8.0) : 1.0 / 60.0;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void renderFrostedPanels(nvg::Context& vg, float width, float height, int blurred, const FrostedState& f)
+{
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    const float pw = width * 0.26f, ph = height * 0.22f, gap = (width - 3 * pw) / 4;
+    char interval[32], rate[48];
+    if (f.interval > 0)
+        snprintf(interval, sizeof(interval), "refresh every %.3g s", f.interval);
+    else
+        snprintf(interval, sizeof(interval), "refresh every frame");
+    snprintf(rate, sizeof(rate), "%.1f blurs in the last second", f.blursPerSecond);
+    const char* lines[3] = {blurred != 0 ? names[f.type % 3] : "blur not supported", interval, rate};
+    for (int i = 0; i < 3; i++) {
+        const float x = gap + i * (pw + gap), y = height * 0.30f + (i - 1) * height * 0.06f;
+        vg.beginPath();
+        vg.roundedRect(x, y, pw, ph, 14.0f);
+        if (blurred != 0) {
+            vg.fillPaint(vg.backdropPattern(blurred, 1.0f));
+            vg.fill();
+        }
+        vg.fillColor(nvg::rgba(255, 255, 255, 64));
+        vg.fill();
+        vg.strokeColor(nvg::rgba(255, 255, 255, 140));
+        vg.strokeWidth(1.0f);
+        vg.stroke();
+        vg.fontFace("sans-bold");
+        vg.fontSize(20.0f);
+        vg.textAlign(static_cast<int>(nvg::Align::Left | nvg::Align::Top));
+        vg.fillColor(nvg::rgba(20, 20, 30, 230));
+        vg.text(x + 16, y + 14, lines[i], nullptr);
+        if (i == 0) {
+            vg.fontFace("sans");
+            vg.fontSize(15.0f);
+            vg.text(x + 16, y + 44, "B: filter   [ / ]: refresh interval", nullptr);
+        }
+    }
 }
 
 void drawParagraph(nvg::Context& vg, float x, float y, float width, float height, float mx, float my)
