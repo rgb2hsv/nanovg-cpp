@@ -1,4 +1,5 @@
 #include "blur_selftest.h"
+#include "nanovg_blur.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -31,6 +32,31 @@ void blurSelfTestFlatSource(unsigned char* rgba)
         rgba[i * 4 + 2] = BLUR_SELFTEST_FLAT_B;
         rgba[i * 4 + 3] = 255;
     }
+}
+
+void blurSelfTestStripes(unsigned char* rgba)
+{
+    int i;
+    for (i = 0; i < BLUR_SELFTEST_SIZE * BLUR_SELFTEST_SIZE; ++i) {
+        const unsigned char v = (unsigned char)((i % BLUR_SELFTEST_SIZE) % 16 < 8 ? 255 : 0);
+        rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = v;
+        rgba[i * 4 + 3] = 255;
+    }
+}
+
+// Cell 8's stripes at column x blurred by a Gaussian of standard deviation sigma, edges clamped.
+static double stripesBlurred(int x, double sigma)
+{
+    double sum = 0.0, wsum = 0.0;
+    int i;
+    if (sigma <= 0.0) return x % 16 < 8 ? 255.0 : 0.0;
+    for (i = x - (int)ceil(5.0 * sigma); i <= x + (int)ceil(5.0 * sigma); ++i) {
+        const int c = i < 0 ? 0 : (i >= BLUR_SELFTEST_SIZE ? BLUR_SELFTEST_SIZE - 1 : i);
+        const double w = exp(-(double)(i - x) * (i - x) / (2.0 * sigma * sigma));
+        sum += w * (c % 16 < 8 ? 255.0 : 0.0);
+        wsum += w;
+    }
+    return sum / wsum;
 }
 
 static int px(const Frame* f, int x, int y, int c)
@@ -100,6 +126,28 @@ int blurSelfTestVerify(const unsigned char* rgba, int width, int height, int top
         const int ox = BLUR_SELFTEST_X(k), oy = BLUR_SELFTEST_Y;
         const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : BLUR_SELFTEST_SIZE;
         int row[BLUR_SELFTEST_SIZE], col[BLUR_SELFTEST_SIZE];
+        if (k == 8) {
+            // Each column must lie between the two blur levels the amount blends there (Gaussians of the level
+            // sigmas, computed here), so amount 0 is the sharp source and amount 1 the full blur.
+            const double radius = blurSelfTestRadius[8];
+            const int n = nvg__blurVarLevels((float)radius, (float)radius);
+            for (x = 0; x < size; ++x) {
+                const double a = (x + 0.5 - BLUR_SELFTEST_VAR_X0) / (double)(BLUR_SELFTEST_VAR_X1 - BLUR_SELFTEST_VAR_X0);
+                const float pos = nvg__blurVarPosition((float)a, n);
+                const int lo = (int)floor(pos), hi = lo < n ? lo + 1 : n;
+                const double vlo = stripesBlurred(x, lo == 0 ? 0.0 : ldexp(radius, lo - n));
+                const double vhi = stripesBlurred(x, ldexp(radius, hi - n));
+                const double tol = lo == hi || pos == lo ? 5.0 : 8.0, mn = vlo < vhi ? vlo : vhi, mx = vlo < vhi ? vhi : vlo;
+                for (y = 0; y < size; ++y) {
+                    const int v = px(&f, ox + x, oy + y, 0);
+                    if (v < (pos == lo ? vlo : mn) - tol || v > (pos == lo ? vlo : mx) + tol || abs(v - px(&f, ox + x, oy + y, 2)) > 2) {
+                        snprintf(msg, msgSize, "cell 8 variable blur at (%d,%d): %d, expected %.0f..%.0f (amount %.2f)", x, y, v, pos == lo ? vlo : mn, pos == lo ? vlo : mx, a);
+                        return 0;
+                    }
+                }
+            }
+            continue;
+        }
         if (k == 7) {
             static const int flat[3] = {BLUR_SELFTEST_FLAT_R, BLUR_SELFTEST_FLAT_G, BLUR_SELFTEST_FLAT_B};
             int c;
