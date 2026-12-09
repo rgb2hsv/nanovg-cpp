@@ -30,6 +30,21 @@ The same four binaries accept `--blur-test`: it blurs nine known images (each fi
 
 The demo is split into labeled tiles. The top panel is the classic NanoVG demo (widgets, eyes, color wheel, graph, text paragraph, line joins and caps, scissor, …), one tile per feature, each naming the draw calls it exercises; the bottom panel has one tile per Skia-style draw call and newer feature.
 
+### Example controls
+
+Every example shows the demo above and these keys: `Esc` quits, `Space` blows up the widget panel, `S` saves the window to `dump.png`, and `P` (not in `example_fbo`) switches to premultiplied alpha.
+
+`example_fbo` and `example_vk` (with their `example_stable_*` versions) also have effects that start off and are turned on or off by clicking a cell of the draw-call grid at the bottom of the window. Each cell toggles an effect built on the draw call it shows:
+
+| Click the cell | Toggles | Examples | Key or flag |
+|---|---|---|---|
+| "drawRect / drawRoundRect" | the translucent rainbow bars down the left side | `example_fbo` | |
+| "drawImage / drawImageRect" | the moving orange-bordered square, filled with an image of an offscreen framebuffer | `example_fbo` | |
+| "blurImage: Gaussian / Kawase / Box" | frosted-glass panels over a blurred render of the window | `example_fbo`, `example_vk` | `F`, `--frosted` |
+| "blurImage(amount): depth of field" | soft panel edges and depth of field together (turning frosted glass on with them) | `example_fbo`, `example_vk` | `E` / `--edges`, `D` / `--dof` |
+
+With frosted glass on, `B` cycles the filter (Gaussian, Kawase, box), `[` and `]` halve or double how often the blur is recomputed (`--blur-interval S`, 0 = every frame), and the panels show how many blurs ran in the last second. Soft edges fade each panel's blur in from its edges; depth of field keeps the window sharp around the mouse and blurs it more with distance. See [Blur and frosted glass](#blur-and-frosted-glass) for how they are made.
+
 Usage
 =====
 
@@ -329,7 +344,7 @@ vg.blurImage(src, panelImage, params, edges);
 
 It blurs `src` several times, each an octave stronger up to `radius`, at the reduced sizes the uniform blur would use, then blends the two blurs around each pixel's amount, so in-between amounts look like in-between blurs rather than a crossfade. There is one blur per octave of `radius` in `dst` pixels (at most 8) plus the sharp copy, each computed from `src`, so it costs several uniform blurs: a radius of 12 `dst` pixels means six (five blurs and the copy) plus a cheap blending pass per level. It is computed into `dst` like any other blur, so the same refresh rules apply: recompute it when the gradient or the content moves. The gradient has no notion of depth, so a sharp object standing in a blurred area is blurred too. Kawase derives its passes from the radius here; an image paint is rejected.
 
-The demo's "blurImage" tile blurs a photo once at load time, and its "blurImage(amount)" tile blurs it with a radial focus. `example_fbo` (GL) and `example_vk` (Vulkan), with their `example_stable_*` versions, show per-frame frosted glass over the animated demo. The FBO examples' overlay starts hidden too: click the "drawRect / drawRoundRect" cell for the rainbow bars and the "drawImage / drawImageRect" cell for the orange square filled with an image of the offscreen framebuffer. Frosted glass starts off: click the "blurImage" cell of the demo grid (or press `F`, or pass `--frosted`) to turn it on or off, and click the "blurImage(amount)" cell to turn soft panel edges and depth of field on or off together. With it on, `B` cycles the filter, `[`/`]` halve or double the refresh interval, `--blur-interval S` sets it (0 = every frame), `E` (`--edges`) fades each panel's blur in from its edges, `D` (`--dof`) blurs the window behind the panels away from the mouse (both flags also turn frosted glass on), and the panels show how many blur refreshes ran in the last second.
+The demo's "blurImage" tile blurs a photo once at load time, and its "blurImage(amount)" tile blurs it with a radial focus. `example_fbo` (GL) and `example_vk` (Vulkan), with their `example_stable_*` versions, show per-frame frosted glass, soft panel edges and depth of field over the animated demo, recomputing the blurs 5 times a second; see [Example controls](#example-controls) for how to turn them on.
 
 ## Understanding Composite Paths
 
