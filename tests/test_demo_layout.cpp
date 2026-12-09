@@ -51,11 +51,11 @@ static void tileAt()
 static void overlayTiles()
 {
     CHECK(DEMO_OVERLAY_COUNT == 2 && DEMO_OVERLAY_BARS == 0 && DEMO_OVERLAY_SQUARE == 1);
-    CHECK(DEMO_TILE_RECTS == 0 && DEMO_TILE_GRID == 17);
-    CHECK(demoOverlayForTile(DEMO_TILE_RECTS) == DEMO_OVERLAY_BARS);
+    CHECK(DEMO_TILE_LINES == 4 && DEMO_TILE_GRID == 17);
+    CHECK(demoOverlayForTile(DEMO_TILE_LINES) == DEMO_OVERLAY_BARS);
     CHECK(demoOverlayForTile(DEMO_TILE_GRID) == DEMO_OVERLAY_SQUARE);
     for (int i = -1; i <= DEMO_TILE_COUNT; i++)
-        if (i != DEMO_TILE_RECTS && i != DEMO_TILE_GRID) CHECK(demoOverlayForTile(i) == -1);
+        if (i != DEMO_TILE_LINES && i != DEMO_TILE_GRID) CHECK(demoOverlayForTile(i) == -1);
 }
 
 int main()

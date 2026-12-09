@@ -48,14 +48,14 @@ static inline int demoTileAt(float mx, float my, float width, float height)
 
 // The FBO examples draw an overlay over the demo; each part is toggled by clicking the grid cell of the draw call it
 // exercises.
-#define DEMO_TILE_RECTS 0    // "drawRect / drawRoundRect"
+#define DEMO_TILE_LINES 4   // "drawLine"
 #define DEMO_TILE_GRID 17  // "drawGrid"
 #define DEMO_OVERLAY_COUNT 2
-#define DEMO_OVERLAY_BARS 0    // the translucent rainbow bars: filled rects
+#define DEMO_OVERLAY_BARS 0    // the translucent rainbow bars down the left side
 #define DEMO_OVERLAY_SQUARE 1  // the moving orange-bordered square: filled with the FBO's grid of dots
 
 // The overlay part grid cell `tile` toggles, or -1.
 static inline int demoOverlayForTile(int tile)
 {
-    return tile == DEMO_TILE_RECTS ? DEMO_OVERLAY_BARS : tile == DEMO_TILE_GRID ? DEMO_OVERLAY_SQUARE : -1;
+    return tile == DEMO_TILE_LINES ? DEMO_OVERLAY_BARS : tile == DEMO_TILE_GRID ? DEMO_OVERLAY_SQUARE : -1;
 }

@@ -38,7 +38,7 @@ Every example shows the demo above and these keys: `Esc` quits, `Space` blows up
 
 | Click the cell | Toggles | Examples | Key or flag |
 |---|---|---|---|
-| "drawRect / drawRoundRect" | the translucent rainbow bars down the left side | `example_fbo` | |
+| "drawLine" | the translucent rainbow bars down the left side | `example_fbo` | |
 | "drawGrid" | the moving orange-bordered square, filled with a grid of dots rendered into an offscreen framebuffer | `example_fbo` | |
 | "blurImage: Gaussian / Kawase / Box" | frosted-glass panels over a blurred render of the window | `example_fbo`, `example_vk` | `F`, `--frosted` |
 | "blurImage(amount): depth of field" | soft panel edges and depth of field together (turning frosted glass on with them) | `example_fbo`, `example_vk` | `E` / `--edges`, `D` / `--dof` |
