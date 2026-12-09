@@ -305,7 +305,7 @@ vg.endFrame();
 2. `blurImage(fb->image, blurred, params)` with `blurred` created `Flipy | Premultiplied`.
 3. Render the window: `beginFrame`, draw the content and the panels with `backdropPattern(blurred, 1)`, `endFrame`.
 
-**Vulkan frame sequence.** The blur runs render passes of its own, so it is recorded outside any render pass. After `beginFrameVk` it goes into that frame's command buffer; before the first `beginFrameVk` (at load time) it uses a command buffer of its own and waits for it.
+**Vulkan frame sequence.** The blur runs render passes of its own, so it is recorded outside any render pass. After `beginFrameVk` it goes into that frame's command buffer; before the first `beginFrameVk` (at load time) it uses a command buffer of its own and waits for it. **Don't call it between submitting a frame and the next `beginFrameVk`** (for example from an input handler): it would record into the command buffer you already submitted. Blur at the start of the next frame instead, after `beginFrameVk`.
 
 1. `beginFrameVk(vg, cmd, frame)`.
 2. On refresh frames: begin your offscreen render pass, `beginFrame` … draw the backdrop … `endFrame`, end the pass; then `blurImage(backdrop, blurred, params)`, where `backdrop` wraps your offscreen image with `createImageFromHandleVk(…, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, …)`.

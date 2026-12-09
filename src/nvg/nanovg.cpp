@@ -888,7 +888,8 @@ bool Context::blurImage(int src, int dst, const BlurParams& params)
     const Params& p = mImpl->params;
     if (p.renderBlurImage == nullptr || mImpl->inFrame) return false;
     const int type = static_cast<int>(params.type);
-    if (type < 0 || type > 2 || !(params.radius >= 0.0f) || params.passes < 0) return false;
+    // The radius comparisons are false for NaN; the upper bound rejects infinity.
+    if (type < 0 || type > 2 || !(params.radius >= 0.0f && params.radius <= 3.4e38f) || params.passes < 0) return false;
     int w = 0, h = 0;
     if (!p.renderGetTextureSize(p.userPtr, src, &w, &h) || !p.renderGetTextureSize(p.userPtr, dst, &w, &h)) return false;
     return p.renderBlurImage(p.userPtr, src, dst, type, params.radius, params.passes) == 1;

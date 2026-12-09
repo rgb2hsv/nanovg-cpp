@@ -123,6 +123,8 @@ static void rejectsBadInput()
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, -1.0f, 0}));
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Box, 2.0f, -1}));
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{static_cast<nvg::BlurType>(7), 2.0f, 0}));
+    CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, INFINITY, 0}));
+    CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, NAN, 0}));
     CHECK(s.blurCalls == 0);
 }
 

@@ -22,6 +22,17 @@ typedef struct Frame {
     int width, height, topDown;
 } Frame;
 
+void blurSelfTestFlatSource(unsigned char* rgba)
+{
+    int i;
+    for (i = 0; i < BLUR_SELFTEST_LONG_SIZE * BLUR_SELFTEST_LONG_SIZE; ++i) {
+        rgba[i * 4 + 0] = BLUR_SELFTEST_FLAT_R;
+        rgba[i * 4 + 1] = BLUR_SELFTEST_FLAT_G;
+        rgba[i * 4 + 2] = BLUR_SELFTEST_FLAT_B;
+        rgba[i * 4 + 3] = 255;
+    }
+}
+
 static int px(const Frame* f, int x, int y, int c)
 {
     const int row = f->topDown ? y : f->height - 1 - y;
@@ -89,6 +100,22 @@ int blurSelfTestVerify(const unsigned char* rgba, int width, int height, int top
         const int ox = BLUR_SELFTEST_X(k), oy = BLUR_SELFTEST_Y;
         const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : BLUR_SELFTEST_SIZE;
         int row[BLUR_SELFTEST_SIZE], col[BLUR_SELFTEST_SIZE];
+        if (k == 7) {
+            static const int flat[3] = {BLUR_SELFTEST_FLAT_R, BLUR_SELFTEST_FLAT_G, BLUR_SELFTEST_FLAT_B};
+            int c;
+            for (y = 0; y < size; ++y) {
+                for (x = 0; x < size; ++x) {
+                    for (c = 0; c < 3; ++c) {
+                        const int v = px(&f, ox + x, oy + y, c);
+                        if (abs(v - flat[c]) > 4) {
+                            snprintf(msg, msgSize, "cell 7 long chain at (%d,%d) channel %d: %d, expected %d", x, y, c, v, flat[c]);
+                            return 0;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if (k == 6) {
             // radius 100 on 64 px with clamped edges: v(x, y) ~ 255 * P(x) * P(y), P falling from ~0.63 to ~0.38
             // across the cell, so the corners read about 100 and 36 and the center about 64.

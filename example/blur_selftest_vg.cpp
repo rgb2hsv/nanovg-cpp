@@ -9,12 +9,17 @@ bool blurSelfTestCreate(nvg::Context& vg, BlurSelfTest& t)
     const int premul = static_cast<int>(ImageFlags::Premultiplied);
     const int target = static_cast<int>(ImageFlags::Premultiplied | ImageFlags::Nearest);
     std::vector<unsigned char> pixels(BLUR_SELFTEST_SIZE * BLUR_SELFTEST_SIZE * 4);
+    std::vector<unsigned char> flat(BLUR_SELFTEST_LONG_SIZE * BLUR_SELFTEST_LONG_SIZE * 4);
+    blurSelfTestFlatSource(flat.data());
     bool ok = true;
     for (int k = 0; k < BLUR_SELFTEST_CELLS; ++k) {
         blurSelfTestSource(pixels.data(), k == 5);
         // Cell 4 blurs in place, so its source is also what gets drawn; cell 5's source is not premultiplied.
-        t.src[k] = vg.createImageRGBA(BLUR_SELFTEST_SIZE, BLUR_SELFTEST_SIZE, k == 4 ? target : (k == 5 ? 0 : premul), pixels.data());
-        const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : BLUR_SELFTEST_SIZE;
+        if (k == 7)
+            t.src[k] = vg.createImageRGBA(BLUR_SELFTEST_LONG_SIZE, BLUR_SELFTEST_LONG_SIZE, premul, flat.data());
+        else
+            t.src[k] = vg.createImageRGBA(BLUR_SELFTEST_SIZE, BLUR_SELFTEST_SIZE, k == 4 ? target : (k == 5 ? 0 : premul), pixels.data());
+        const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : (k == 7 ? BLUR_SELFTEST_LONG_DST : BLUR_SELFTEST_SIZE);
         t.dst[k] = k == 4 ? t.src[k] : vg.createImageRGBA(size, size, target, nullptr);
         const nvg::BlurParams params{static_cast<nvg::BlurType>(blurSelfTestType[k]), blurSelfTestRadius[k], 0};
         if (!vg.blurImage(t.src[k], t.dst[k], params)) {

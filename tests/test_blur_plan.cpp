@@ -137,6 +137,24 @@ static void invalidInput()
     CHECK(plan.npasses == 0);
 }
 
+// A non-finite sigma is invalid (it would never fit the tap budget); a huge finite one plans like the largest
+// useful sigma, with few enough levels that every shift by plan.levels is defined.
+static void extremeSigma()
+{
+    NVGblurPlan plan;
+    const float inf = INFINITY;
+    for (int type = 0; type < 3; ++type) {
+        CHECK(nvg__blurMakePlan(type, inf, 2.0f, 0, &plan) == 0);
+        CHECK(nvg__blurMakePlan(type, 2.0f, inf, 0, &plan) == 0);
+        CHECK(nvg__blurMakePlan(type, 1e12f, 1e12f, 0, &plan) == 1);
+        CHECK(plan.levels >= 0 && plan.levels <= 24);
+        NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+        const int n = nvg__blurMakeSteps(&plan, 4096, 4096, 4096, 4096, 1, 1, 0, steps);
+        CHECK(n > 0);
+        for (int i = 0; i < n; ++i) CHECK(steps[i].w >= 1 && steps[i].h >= 1);
+    }
+}
+
 static void checkChain(const NVGblurStep* steps, int n, int srcPremul, int dstPremul)
 {
     CHECK(n > 0);
@@ -223,6 +241,7 @@ int main()
     boxVarianceMatches();
     kawaseVarianceMatches();
     invalidInput();
+    extremeSigma();
     stepsChain();
     stepsInPlace();
     stepsDownsampleSizes();

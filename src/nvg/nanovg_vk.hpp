@@ -47,7 +47,8 @@
 //   beginFrameVk(ctx, cmd, i); [render the backdrop offscreen;] ctx.blurImage(src, dst, p);
 //   begin the main render pass; ctx.beginFrame(...); ... fill with ctx.backdropPattern(dst, a);
 // Before the first beginFrameVk it records into a command buffer of its own, submits it
-// and waits for it. The source may be any image, including one from
+// and waits for it. Do not call it after submitting a frame's command buffer and before
+// the next beginFrameVk: it would record into that already-submitted buffer. The source may be any image, including one from
 // createImageFromHandleVk (in SHADER_READ_ONLY_OPTIMAL by the time the blur runs); the
 // target must be an RGBA image created by NanoVG without GenerateMipmaps. A blurred image
 // keeps its contents until it is blurred into again, so it can be drawn on later frames.
@@ -316,6 +317,7 @@ struct BlurScratchVk {
     TextureVk tex;
     int slot = -1;
     unsigned int lastUse = 0;
+    unsigned int call = 0;  // the renderBlurImage call that last used it; that call's targets are never replaced
 };
 
 // Objects that may still be referenced by work in flight; released once their frame slot is reused.
@@ -401,8 +403,11 @@ struct VkContext {
     VkPipelineLayout blurPipelineLayout = VK_NULL_HANDLE;
     VkPipeline blurPipeline = VK_NULL_HANDLE;
     bool blurFailed = false;
-    BlurScratchVk blurScratch[8];
+    // Scratch targets, reused across calls. Usually at most kBlurScratchKeep; a call whose steps need more adds
+    // entries, since all of a call's targets must exist at once (they are resolved before recording).
+    std::vector<std::unique_ptr<BlurScratchVk>> blurScratch;
     unsigned int blurUse = 0;
+    unsigned int blurCall = 0;
 };
 
 static const uint32_t kVertShaderCode[] = {
@@ -1855,17 +1860,27 @@ static VkFramebuffer blurTargetFramebuffer(VkContext* vk, TextureVk& tex)
     return tex.blurFramebuffer;
 }
 
-// A scratch target for step endpoint `slot` at w x h, reused across calls (the least recently used one is
-// replaced, its objects retired since recorded passes may still use them).
+constexpr size_t kBlurScratchKeep = 8;
+
+// A scratch target for step endpoint `slot` at w x h for blur call vk->blurCall, reused across calls. When none
+// matches, an entry not used by this call is replaced (the least recently used, its objects retired since recorded
+// passes may still use them) once the cache holds kBlurScratchKeep entries; otherwise the cache grows.
 static TextureVk* blurScratch(VkContext* vk, int slot, int w, int h)
 {
-    BlurScratchVk* best = &vk->blurScratch[0];
-    for (BlurScratchVk& s : vk->blurScratch) {
+    BlurScratchVk* best = nullptr;
+    for (auto& entry : vk->blurScratch) {
+        BlurScratchVk& s = *entry;
         if (s.tex.image != VK_NULL_HANDLE && s.slot == slot && s.tex.width == w && s.tex.height == h) {
             s.lastUse = ++vk->blurUse;
+            s.call = vk->blurCall;
             return &s.tex;
         }
-        if (s.tex.image == VK_NULL_HANDLE || (best->tex.image != VK_NULL_HANDLE && s.lastUse < best->lastUse)) best = &s;
+        if (s.call == vk->blurCall && s.tex.image != VK_NULL_HANDLE) continue;  // in use by this call
+        if (best == nullptr || s.tex.image == VK_NULL_HANDLE || (best->tex.image != VK_NULL_HANDLE && s.lastUse < best->lastUse)) best = &s;
+    }
+    if (best == nullptr || (best->tex.image != VK_NULL_HANDLE && vk->blurScratch.size() < kBlurScratchKeep)) {
+        vk->blurScratch.push_back(std::make_unique<BlurScratchVk>());
+        best = vk->blurScratch.back().get();
     }
     if (best->tex.image != VK_NULL_HANDLE) retireTexture(vk, best->tex);
     const VkDevice dev = vk->info.device;
@@ -1909,6 +1924,7 @@ static TextureVk* blurScratch(VkContext* vk, int slot, int w, int h)
     }
     best->slot = slot;
     best->lastUse = ++vk->blurUse;
+    best->call = vk->blurCall;
     return &tex;
 }
 
@@ -1936,7 +1952,9 @@ static int renderBlurImage(void* uptr, int src, int dst, int type, float radius,
         return 0;
     }
 
-    // Resolve every endpoint before recording, so a failure records nothing.
+    // Resolve every endpoint before recording, so a failure records nothing. Each needed scratch target stays
+    // distinct for the whole call.
+    ++vk->blurCall;
     TextureVk* from[NVG_BLUR_MAX_STEPS];
     TextureVk* to[NVG_BLUR_MAX_STEPS];
     TextureVk* slots[2] = {nullptr, nullptr};
@@ -2026,8 +2044,8 @@ static void renderDelete(void* uptr)
 
         for (TextureVk& t : vk->textures)
             if (t.id != 0) retireTexture(vk, t);
-        for (BlurScratchVk& s : vk->blurScratch)
-            if (s.tex.image != VK_NULL_HANDLE) retireTexture(vk, s.tex);
+        for (auto& s : vk->blurScratch)
+            if (s->tex.image != VK_NULL_HANDLE) retireTexture(vk, s->tex);
         for (FrameData& f : vk->frames) {
             releaseGarbage(vk, f.garbage);
             destroyBufferNow(vk, f.vertices);

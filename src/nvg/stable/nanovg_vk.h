@@ -21,6 +21,7 @@
 // begin your render pass, nvgBeginFrameVk(ctx, cmd, i), nvgBeginFrame ... nvgEndFrame, end the pass, submit.
 // nvgBlurImage must be called outside any render pass: after nvgBeginFrameVk it records into that frame's command
 // buffer (until the next nvgBeginFrameVk), before it into a command buffer of its own that it submits and waits for.
+// Never call it between submitting a frame's command buffer and the next nvgBeginFrameVk.
 // The target must be an RGBA image created by NanoVG without NVG_IMAGE_GENERATE_MIPMAPS. See nanovg_vk.hpp.
 //
 #ifndef NANOVG_VK_H

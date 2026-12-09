@@ -507,7 +507,7 @@ public:
     // resampled to dst's size and radius scaled to match, which is much cheaper for large radii. src == dst
     // blurs in place. Edges clamp. Colors are blurred premultiplied; each image's Premultiplied flag says how
     // it is stored. Texels keep their orientation, so give dst the same Flipy flag as src. Returns false,
-    // changing nothing, without backend support, for unknown images, a negative radius or passes, an unknown
+    // changing nothing, without backend support, for unknown images, a negative or non-finite radius, negative passes, an unknown
     // type, or inside a frame.
     bool blurImage(int src, int dst, const BlurParams& params);
     // An image pattern covering the whole frame, (0, 0) to the beginFrame() window size, in screen space

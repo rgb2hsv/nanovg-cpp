@@ -35,6 +35,9 @@
 #define NVG_BLUR_MAX_TAPS 16 /* linear-sampled taps per side of a 1D pass (covers 32 discrete texels) */
 #define NVG_BLUR_MAX_PASSES 24
 #define NVG_BLUR_MAX_STEPS 48
+/* Sigmas are clamped to this: at it any image fits in one working texel, so a larger one looks the same. It
+   keeps plan.levels small (about 17), so shifts by it stay defined. */
+#define NVG_BLUR_MAX_SIGMA 1.0e6
 #define NVG_BLUR_MAX_KAWASE 16 /* Kawase passes per level before the planner halves the resolution */
 
 enum { NVG_BLURPASS_LINEAR_H = 0, NVG_BLURPASS_LINEAR_V = 1, NVG_BLURPASS_KAWASE = 2 };
@@ -148,9 +151,11 @@ NVG_BLUR_INLINE int nvg__blurGaussKernel(double sigma, double* g)
 /* Last nonzero tap of nvg__blurBoxKernel(v) without building it. */
 NVG_BLUR_INLINE int nvg__blurBoxRadius(double v)
 {
+    /* Stops just past the tap budget: callers only compare the result with it, and a huge v must not loop for long
+       (or overflow). */
     int m = 0;
-    while ((m + 1) * (m + 2) / 3.0 <= v) ++m;
-    return m * (m + 1) / 3.0 < v ? m + 1 : m;
+    while (m <= 2 * NVG_BLUR_MAX_TAPS && (m + 1.0) * (m + 2.0) / 3.0 <= v) ++m;
+    return m * (m + 1.0) / 3.0 < v ? m + 1 : m;
 }
 
 /* Box of weight 1 for |i| <= m and alpha for |i| = m + 1, with variance v. Returns r (the last nonzero tap). */
@@ -192,7 +197,8 @@ NVG_BLUR_INLINE void nvg__blurKawaseOffsets(int n, double target, float* out)
 }
 
 /* type: 0 Gaussian, 1 Kawase, 2 Box (same values as nvg::BlurType). sigma in working (dst) pixels per axis.
-   Returns 0 for invalid input (type out of range, sigma < 0, passes < 0). sigma < 0.05 yields npasses == 0. */
+   Returns 0 for invalid input (type out of range, sigma < 0 or not finite, passes < 0). sigma < 0.05 yields
+   npasses == 0; sigma above NVG_BLUR_MAX_SIGMA is clamped to it. */
 NVG_BLUR_INLINE int nvg__blurMakePlan(int type, float sigmaX, float sigmaY, int passes, NVGblurPlan* plan)
 {
     double sx = sigmaX, sy = sigmaY, smax;
@@ -201,7 +207,10 @@ NVG_BLUR_INLINE int nvg__blurMakePlan(int type, float sigmaX, float sigmaY, int 
     if (plan == 0) return 0;
     plan->levels = 0;
     plan->npasses = 0;
-    if (type < 0 || type > 2 || !(sigmaX >= 0.0f) || !(sigmaY >= 0.0f) || passes < 0) return 0;
+    /* The comparisons are false for NaN, and the upper bound rejects infinity. */
+    if (type < 0 || type > 2 || !(sigmaX >= 0.0f && sigmaX <= 3.4e38f) || !(sigmaY >= 0.0f && sigmaY <= 3.4e38f) || passes < 0) return 0;
+    if (sx > NVG_BLUR_MAX_SIGMA) sx = NVG_BLUR_MAX_SIGMA;
+    if (sy > NVG_BLUR_MAX_SIGMA) sy = NVG_BLUR_MAX_SIGMA;
     smax = sx > sy ? sx : sy;
     if (smax < 0.05) return 1;
 
