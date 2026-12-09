@@ -883,16 +883,34 @@ Paint Context::imagePattern(float cx, float cy, float w, float h, float angle, i
     return p;
 }
 
-bool Context::blurImage(int src, int dst, const BlurParams& params)
+static bool blurImageWith(const Params& p, bool inFrame, int src, int dst, const BlurParams& params, const BlurAmount* amount)
 {
-    const Params& p = mImpl->params;
-    if (p.renderBlurImage == nullptr || mImpl->inFrame) return false;
+    if (p.renderBlurImage == nullptr || inFrame) return false;
     const int type = static_cast<int>(params.type);
     // The radius comparisons are false for NaN; the upper bound rejects infinity.
     if (type < 0 || type > 2 || !(params.radius >= 0.0f && params.radius <= 3.4e38f) || params.passes < 0) return false;
     int w = 0, h = 0;
     if (!p.renderGetTextureSize(p.userPtr, src, &w, &h) || !p.renderGetTextureSize(p.userPtr, dst, &w, &h)) return false;
-    return p.renderBlurImage(p.userPtr, src, dst, type, params.radius, params.passes) == 1;
+    return p.renderBlurImage(p.userPtr, src, dst, type, params.radius, params.passes, amount) == 1;
+}
+
+bool Context::blurImage(int src, int dst, const BlurParams& params)
+{
+    return blurImageWith(mImpl->params, mImpl->inFrame, src, dst, params, nullptr);
+}
+
+bool Context::blurImage(int src, int dst, const BlurParams& params, const Paint& amount)
+{
+    if (amount.image != 0) return false;
+    BlurAmount a{};
+    if (transformInverse(a.invxform, amount.xform) == 0) return false;
+    a.extent[0] = amount.extent[0];
+    a.extent[1] = amount.extent[1];
+    a.radius = amount.radius;
+    a.feather = amount.feather;
+    a.innerAlpha = amount.innerColor.a;
+    a.outerAlpha = amount.outerColor.a;
+    return blurImageWith(mImpl->params, mImpl->inFrame, src, dst, params, &a);
 }
 
 Paint Context::backdropPattern(int image, float alpha) const

@@ -1928,8 +1928,9 @@ static TextureVk* blurScratch(VkContext* vk, int slot, int w, int h)
     return &tex;
 }
 
-static int renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes)
+static int renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount)
 {
+    if (amount) return 0;
     VkContext* vk = static_cast<VkContext*>(uptr);
     if (vk->blurFailed) return 0;
     TextureVk* srcTex = findTexture(vk, src);

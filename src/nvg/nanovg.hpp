@@ -284,6 +284,17 @@ struct BlurParams {
                           // many passes at offsets 0.5, 1.5, 2.5, ... texels (overrides radius). Gaussian: ignored.
 };
 
+// How much of the blur each pixel gets, for Params::renderBlurImage: the alpha a gradient Paint would have
+// there (0 = none, 1 = the full radius), in src pixel coordinates. See Context::blurImage with an amount.
+struct BlurAmount {
+    float invxform[6];  // src pixel position (y from the top of the image as drawn) -> gradient space
+    float extent[2];    // the gradient's rounded box, as in Paint
+    float radius;
+    float feather;
+    float innerAlpha;   // amount inside the box
+    float outerAlpha;   // amount outside, past the feather
+};
+
 // Flags accepted by the backend constructors (nvg::createGL, nvg::createVk).
 enum class CreateFlags : int {
     Antialias = 1 << 0,       // Geometry based anti-aliasing (may not be needed when using MSAA).
@@ -396,9 +407,10 @@ struct Params {
     void (*renderStrokeEffect)(void* uptr, Paint* paint, CompositeOperationState compositeOperation, Scissor* scissor, float fringe, float strokeWidth, const float* effect, const Path* paths,
                                int npaths);
     // Optional (may be null): blurs image src into image dst on the GPU, as described at Context::blurImage
-    // (type is a BlurType, radius the Gaussian sigma in src pixels, passes as in BlurParams). Called outside
+    // (type is a BlurType, radius the Gaussian sigma in src pixels, passes as in BlurParams). amount is null
+    // for a uniform blur, else the per-pixel amount (Kawase then ignores passes). Called outside
     // beginFrame()/endFrame(). Returns 1 on success, 0 leaving dst unchanged (dst not RGBA or not renderable).
-    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes);
+    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount);
 };
 
 #ifdef _MSC_VER
@@ -510,6 +522,15 @@ public:
     // changing nothing, without backend support, for unknown images, a negative or non-finite radius, negative passes, an unknown
     // type, or inside a frame.
     bool blurImage(int src, int dst, const BlurParams& params);
+    // As above, but how much each pixel is blurred follows a gradient: amount is a linearGradient,
+    // radialGradient or boxGradient made in src pixel coordinates ((0, 0) is the top-left of src as drawn,
+    // whatever its Flipy flag), whose alpha is the fraction of params.radius at that pixel (transparent =
+    // sharp, opaque = the full radius; RGB is ignored). For depth of field (sharp around a focus area) and
+    // panels whose blur fades in from their edges. In-between amounts blend blurs computed at radii an
+    // octave apart, so they look like in-between blurs; the cost is about that of two to three uniform
+    // blurs. Kawase derives its passes from the radius. Also returns false for an image paint or a
+    // transform without an inverse.
+    bool blurImage(int src, int dst, const BlurParams& params, const Paint& amount);
     // An image pattern covering the whole frame, (0, 0) to the beginFrame() window size, in screen space
     // whatever the current transform. Fill a panel shape with it to show a blurred backdrop behind the panel.
     Paint backdropPattern(int image, float alpha) const;

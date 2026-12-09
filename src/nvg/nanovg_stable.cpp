@@ -499,6 +499,13 @@ int nvgBlurImage(NVGcontext* ctx, int src, int dst, const NVGblurParams* params)
     return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes}) ? 1 : 0;
 }
 
+int nvgBlurImageVariable(NVGcontext* ctx, int src, int dst, const NVGblurParams* params, NVGpaint amount)
+{
+    static_assert(sizeof(NVGblurAmount) == sizeof(nvg::BlurAmount));
+    if (ctx == nullptr || params == nullptr) return 0;
+    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes}, toCpp(amount)) ? 1 : 0;
+}
+
 void nvgScissor(NVGcontext* ctx, float x, float y, float w, float h)
 {
     ctx->scissor(x, y, w, h);

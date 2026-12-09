@@ -24,6 +24,8 @@ struct Stub {
     int blurCalls = 0;
     int src = 0, dst = 0, type = -1, passes = -1;
     float radius = -1.0f;
+    bool hasAmount = false;
+    nvg::BlurAmount amount{};
 };
 
 int stubCreate(void*) { return 1; }
@@ -52,7 +54,7 @@ void stubFill(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, f
 void stubStroke(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, float, float, int, const nvg::Path*, int) {}
 void stubTriangles(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, const nvg::Vertex*, int, float) {}
 void stubDelete(void*) {}
-int stubBlur(void* u, int src, int dst, int type, float radius, int passes)
+int stubBlur(void* u, int src, int dst, int type, float radius, int passes, const nvg::BlurAmount* amount)
 {
     Stub* s = static_cast<Stub*>(u);
     ++s->blurCalls;
@@ -61,6 +63,8 @@ int stubBlur(void* u, int src, int dst, int type, float radius, int passes)
     s->type = type;
     s->radius = radius;
     s->passes = passes;
+    s->hasAmount = amount != nullptr;
+    if (amount) s->amount = *amount;
     return 1;
 }
 
@@ -128,6 +132,34 @@ static void rejectsBadInput()
     CHECK(s.blurCalls == 0);
 }
 
+// A gradient amount reaches the hook as its inverse transform, shape and alphas; the uniform call passes none.
+static void amountReachesHook()
+{
+    Stub s;
+    nvg::Context ctx(stubParams(s));
+    const int a = ctx.createImageRGBA(64, 64, 0, nullptr);
+    const int b = ctx.createImageRGBA(32, 32, 0, nullptr);
+    const nvg::Paint g = ctx.radialGradient(20, 30, 4, 12, nvg::rgba(9, 9, 9, 51), nvg::rgba(1, 2, 3, 255));
+    CHECK(ctx.blurImage(a, b, nvg::BlurParams{nvg::BlurType::Box, 6.0f, 2}, g));
+    CHECK(s.blurCalls == 1 && s.hasAmount && s.type == 2 && s.radius == 6.0f && s.passes == 2);
+    float inv[6];
+    CHECK(nvg::transformInverse(inv, g.xform) != 0);
+    for (int i = 0; i < 6; ++i) CHECK(std::fabs(s.amount.invxform[i] - inv[i]) < 1e-5f);
+    CHECK(s.amount.extent[0] == g.extent[0] && s.amount.extent[1] == g.extent[1]);
+    CHECK(s.amount.radius == g.radius && s.amount.feather == g.feather);
+    CHECK(std::fabs(s.amount.innerAlpha - 0.2f) < 1e-6f && s.amount.outerAlpha == 1.0f);
+    CHECK(ctx.blurImage(a, b, nvg::BlurParams{}));
+    CHECK(s.blurCalls == 2 && !s.hasAmount);
+    // An image paint is not an amount; a singular transform has no inverse; bad params fail as before.
+    CHECK(!ctx.blurImage(a, b, nvg::BlurParams{}, ctx.imagePattern(0, 0, 8, 8, 0, a, 1.0f)));
+    nvg::Paint flat = g;
+    for (float& v : flat.xform) v = 0.0f;
+    CHECK(!ctx.blurImage(a, b, nvg::BlurParams{}, flat));
+    CHECK(!ctx.blurImage(a, b, nvg::BlurParams{nvg::BlurType::Gaussian, -1.0f, 0}, g));
+    CHECK(!ctx.blurImage(a, 99, nvg::BlurParams{}, g));
+    CHECK(s.blurCalls == 2);
+}
+
 static void nullHookFails()
 {
     Stub s;
@@ -176,6 +208,10 @@ static void stableApiMirrors()
     CHECK(nvgBlurImage(ctx, a, a, &bp) == 1);
     CHECK(s.type == 2 && s.radius == 4.0f && s.passes == 2);
     CHECK(nvgBlurImage(ctx, a, a, nullptr) == 0);
+    NVGpaint g = nvgLinearGradient(ctx, 16, 0, 56, 0, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255));
+    CHECK(nvgBlurImageVariable(ctx, a, a, &bp, g) == 1);
+    CHECK(s.hasAmount && s.amount.innerAlpha == 0.0f && s.amount.outerAlpha == 1.0f && s.amount.feather == g.feather);
+    CHECK(nvgBlurImageVariable(ctx, a, a, nullptr, g) == 0);
     nvgBeginFrame(ctx, 300, 200, 1);
     nvgTranslate(ctx, 5, 5);
     NVGpaint np = nvgBackdropPattern(ctx, a, 1.0f);
@@ -189,6 +225,7 @@ int main()
     hookReceivesParams();
     rejectsInsideFrame();
     rejectsBadInput();
+    amountReachesHook();
     nullHookFails();
     backdropPatternIgnoresTransform();
     stableApiMirrors();

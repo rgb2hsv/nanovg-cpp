@@ -1968,8 +1968,9 @@ static GLuint glnvg__blurScratch(GLContext* gl, int slot, int w, int h)
     return best->tex;
 }
 
-static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes)
+static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount)
 {
+    if (amount) return 0;
     GLContext* gl = (GLContext*)uptr;
     GlTexture* srcTex = glnvg__findTexture(gl, src);
     GlTexture* dstTex = glnvg__findTexture(gl, dst);
