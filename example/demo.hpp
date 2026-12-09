@@ -7,6 +7,11 @@ struct DemoData {
     int fontNormal, fontBold, fontIcons, fontEmoji;
     std::array<int, 12> images{};
     int ninePatch = 0;  // Procedurally generated panel image used by the nine-patch demo.
+    // Blur tile: images[1] blurred once at load time by each filter (Gaussian, Kawase, Box) into half-size images.
+    // When blurImage is not supported, blurred[] holds the unblurred source and blurOk is false.
+    int blurSource = 0;
+    std::array<int, 3> blurred{};
+    bool blurOk = false;
 };
 
 int loadDemoData(nvg::Context& vg, DemoData& data);

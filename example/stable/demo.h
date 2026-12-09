@@ -11,6 +11,11 @@ struct DemoData {
     int fontNormal, fontBold, fontIcons, fontEmoji;
     int images[12];
     int ninePatch;  // Procedurally generated panel image used by the nine-patch demo.
+    // Blur tile: images[1] blurred once at load time by each filter (Gaussian, Kawase, Box) into half-size images.
+    // When nvgBlurImage is not supported, blurred[] holds the unblurred source and blurOk is 0.
+    int blurSource;
+    int blurred[3];
+    int blurOk;
 };
 typedef struct DemoData DemoData;
 

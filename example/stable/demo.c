@@ -990,6 +990,28 @@ int loadDemoData(NVGcontext* vg, DemoData* data)
         return -1;
     }
 
+    // Blur the photo once with each filter; the results are kept and drawn every frame.
+    {
+        int bw = 0, bh = 0;
+        data->blurSource = data->images[1];
+        nvgImageSize(vg, data->blurSource, &bw, &bh);
+        data->blurOk = 1;
+        for (i = 0; i < 3; i++) {
+            NVGblurParams params;
+            params.type = (enum NVGblurType)i;  // Gaussian, Kawase, Box
+            params.radius = 6.0f;
+            params.passes = 0;
+            data->blurred[i] = nvgCreateImageRGBA(vg, bw / 2 > 1 ? bw / 2 : 1, bh / 2 > 1 ? bh / 2 : 1, NVG_IMAGE_PREMULTIPLIED, NULL);
+            if (data->blurred[i] == 0 || !nvgBlurImage(vg, data->blurSource, data->blurred[i], &params)) data->blurOk = 0;
+        }
+        if (!data->blurOk) {
+            for (i = 0; i < 3; i++) {
+                if (data->blurred[i] != 0) nvgDeleteImage(vg, data->blurred[i]);
+                data->blurred[i] = data->blurSource;
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -1001,6 +1023,8 @@ void freeDemoData(NVGcontext* vg, DemoData* data)
 
     for (i = 0; i < 12; i++) nvgDeleteImage(vg, data->images[i]);
     if (data->ninePatch != 0) nvgDeleteImage(vg, data->ninePatch);
+    if (data->blurOk)
+        for (i = 0; i < 3; i++) nvgDeleteImage(vg, data->blurred[i]);
 }
 
 void drawParagraph(NVGcontext* vg, float x, float y, float width, float height, float mx, float my)
@@ -2027,6 +2051,62 @@ static void demoImages(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
     nvgDrawRect(vg, dst, NVG_PAINT_STROKE);
 }
 
+// A pattern that shows `image` over r as if the image covered r: the image is scaled to fill r keeping its aspect
+// and centered, so images of different sizes (the photo and its half-size blurs) line up.
+static NVGpaint coverPattern(NVGcontext* vg, int image, NVGrect r, float alpha)
+{
+    int iw = 1, ih = 1;
+    float k, w, h;
+    nvgImageSize(vg, image, &iw, &ih);
+    k = r.w / (float)iw > r.h / (float)ih ? r.w / (float)iw : r.h / (float)ih;
+    w = iw * k;
+    h = ih * k;
+    return nvgImagePattern(vg, r.x + (r.w - w) * 0.5f, r.y + (r.h - h) * 0.5f, w, h, 0.0f, image, alpha);
+}
+
+static void demoBlur(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
+{
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    // The photo across the cell, with a frosted panel over its middle third showing the Gaussian blur.
+    const NVGrect photo = rect(c.x + 10, c.y + 32, c.w - 20, 92);
+    const NVGrect panel = rect(photo.x + photo.w / 3, photo.y + 10, photo.w / 3, photo.h - 20);
+    const float sw = (photo.w - 2 * 6) / 3;
+    int i;
+    (void)t;
+    nvgBeginPath(vg);
+    nvgRect(vg, photo.x, photo.y, photo.w, photo.h);
+    nvgFillPaint(vg, coverPattern(vg, data->blurSource, photo, 1.0f));
+    nvgFill(vg);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, panel.x, panel.y, panel.w, panel.h, 6.0f);
+    nvgFillPaint(vg, coverPattern(vg, data->blurred[0], photo, 1.0f));
+    nvgFill(vg);
+    nvgFillColor(vg, nvgRGBA(255, 255, 255, 77));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 140));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    // One swatch per filter, each showing the middle of its result.
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, 12.0f);
+    nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
+    for (i = 0; i < 3; i++) {
+        const NVGrect r = rect(photo.x + i * (sw + 6), photo.y + photo.h + 6, sw, 24);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, r.x, r.y, r.w, r.h, 4.0f);
+        nvgFillPaint(vg, coverPattern(vg, data->blurred[i], r, 1.0f));
+        nvgFill(vg);
+        nvgFillColor(vg, nvgRGBA(255, 255, 255, 220));
+        nvgText(vg, r.x + r.w / 2, r.y + r.h + 2, names[i], NULL);
+    }
+    if (!data->blurOk) {
+        nvgFillColor(vg, nvgRGBA(255, 120, 120, 255));
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+        nvgText(vg, panel.x + panel.w / 2, panel.y + panel.h / 2, "blur not supported", NULL);
+    }
+}
+
 static void demoNinePatch(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
 {
     const float w = 60 + (c.w - 80) * (0.5f + 0.5f * sinf(t * 0.8f));
@@ -2093,7 +2173,7 @@ typedef void (*DrawCallsDemoFn)(NVGcontext* vg, NVGrect c, float t, const DemoDa
 
 void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float height, float t, DemoData* data)
 {
-    enum { cols = 8, rows = 3, count = 22 };
+    enum { cols = 8, rows = 3, count = 23 };
     // Each cell's content is authored in a fixed design space and scaled to fit the cell.
     const float designW = 240.0f, designH = 175.0f;
     const float pad = 10.0f, top = 10.0f;
@@ -2103,10 +2183,11 @@ void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float he
         "drawRect / drawRoundRect", "drawDRRect", "drawCircle / drawOval", "drawArc", "drawLine", "drawArrow", "strokeDashArray", "markerStart / Mid / End",
         "ellipticalArcTo / Arc", "drawRoundRect(rx, ry)", "drawPoints / drawPoint", "drawPolygon", "drawPaint / drawColor", "drawImage / drawImageRect", "drawImageNine",
         "drawVertices", "clear", "drawGrid", "textOuterShadow / Inner", "textOnPath", "textFill(Paint): gradient text", "strokeOuterShadow / Inner / Outline",
+        "blurImage: Gaussian / Kawase / Box",
     };
     static const DrawCallsDemoFn draws[count] = {
         demoRects, demoDRRect, demoCircles, demoArcs, demoLines, demoArrows, demoDashes, demoMarkers, demoEllipticalArcs, demoEllipticalCorners, demoPoints, demoPolygon,
-        demoPaintAndColor, demoImages, demoNinePatch, demoVertices, demoClear, demoGrid, demoTextOuterShadow, demoTextOnPath, demoTextFill, demoStrokeEffects,
+        demoPaintAndColor, demoImages, demoNinePatch, demoVertices, demoClear, demoGrid, demoTextOuterShadow, demoTextOnPath, demoTextFill, demoStrokeEffects, demoBlur,
     };
     float s;
     int i;

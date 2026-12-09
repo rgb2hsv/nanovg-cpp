@@ -994,6 +994,25 @@ int loadDemoData(nvg::Context& vg, DemoData& data)
         return -1;
     }
 
+    // Blur the photo once with each filter; the results are kept and drawn every frame.
+    data.blurSource = data.images[1];
+    int bw = 0, bh = 0;
+    vg.imageSize(data.blurSource, bw, bh);
+    data.blurOk = true;
+    for (i = 0; i < 3; i++) {
+        data.blurred[i] = vg.createImageRGBA(std::max(1, bw / 2), std::max(1, bh / 2), static_cast<int>(nvg::ImageFlags::Premultiplied), nullptr);
+        nvg::BlurParams params;
+        params.type = static_cast<nvg::BlurType>(i);  // Gaussian, Kawase, Box
+        params.radius = 6.0f;
+        if (data.blurred[i] == 0 || !vg.blurImage(data.blurSource, data.blurred[i], params)) data.blurOk = false;
+    }
+    if (!data.blurOk) {
+        for (i = 0; i < 3; i++) {
+            if (data.blurred[i] != 0) vg.deleteImage(data.blurred[i]);
+            data.blurred[i] = data.blurSource;
+        }
+    }
+
     return 0;
 }
 
@@ -1003,6 +1022,8 @@ void freeDemoData(nvg::Context& vg, DemoData& data)
 
     for (i = 0; i < 12; i++) vg.deleteImage(data.images[i]);
     if (data.ninePatch != 0) vg.deleteImage(data.ninePatch);
+    if (data.blurOk)
+        for (int b : data.blurred) vg.deleteImage(b);
 }
 
 void drawParagraph(nvg::Context& vg, float x, float y, float width, float height, float mx, float my)
@@ -1928,6 +1949,58 @@ static void demoImages(nvg::Context& vg, const nvg::Rect& c, float t, const Demo
     vg.drawRect(dst, nvg::PaintStyle::Stroke);
 }
 
+// A pattern that shows `image` over r as if the image covered r: the image is scaled to fill r keeping its aspect
+// and centered, so images of different sizes (the photo and its half-size blurs) line up.
+static nvg::Paint coverPattern(nvg::Context& vg, int image, const nvg::Rect& r, float alpha)
+{
+    int iw = 1, ih = 1;
+    vg.imageSize(image, iw, ih);
+    const float k = std::max(r.w / static_cast<float>(iw), r.h / static_cast<float>(ih));
+    const float w = iw * k, h = ih * k;
+    return vg.imagePattern(r.x + (r.w - w) * 0.5f, r.y + (r.h - h) * 0.5f, w, h, 0.0f, image, alpha);
+}
+
+static void demoBlur(nvg::Context& vg, const nvg::Rect& c, float, const DemoData& data)
+{
+    // The photo across the cell, with a frosted panel over its middle third showing the Gaussian blur.
+    const nvg::Rect photo{c.x + 10, c.y + 32, c.w - 20, 92};
+    vg.beginPath();
+    vg.rect(photo.x, photo.y, photo.w, photo.h);
+    vg.fillPaint(coverPattern(vg, data.blurSource, photo, 1.0f));
+    vg.fill();
+    const nvg::Rect panel{photo.x + photo.w / 3, photo.y + 10, photo.w / 3, photo.h - 20};
+    vg.beginPath();
+    vg.roundedRect(panel.x, panel.y, panel.w, panel.h, 6.0f);
+    vg.fillPaint(coverPattern(vg, data.blurred[0], photo, 1.0f));
+    vg.fill();
+    vg.fillColor(nvg::rgba(255, 255, 255, 77));
+    vg.fill();
+    vg.strokeColor(nvg::rgba(255, 255, 255, 140));
+    vg.strokeWidth(1.0f);
+    vg.stroke();
+
+    // One swatch per filter, each showing the middle of its result.
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    const float sw = (photo.w - 2 * 6) / 3;
+    vg.fontFace("sans");
+    vg.fontSize(12.0f);
+    vg.textAlign(static_cast<int>(nvg::Align::Center | nvg::Align::Top));
+    for (int i = 0; i < 3; i++) {
+        const nvg::Rect r{photo.x + i * (sw + 6), photo.y + photo.h + 6, sw, 24};
+        vg.beginPath();
+        vg.roundedRect(r.x, r.y, r.w, r.h, 4.0f);
+        vg.fillPaint(coverPattern(vg, data.blurred[i], r, 1.0f));
+        vg.fill();
+        vg.fillColor(nvg::rgba(255, 255, 255, 220));
+        vg.text(r.x + r.w / 2, r.y + r.h + 2, names[i], nullptr);
+    }
+    if (!data.blurOk) {
+        vg.fillColor(nvg::rgba(255, 120, 120, 255));
+        vg.textAlign(static_cast<int>(nvg::Align::Center | nvg::Align::Middle));
+        vg.text(panel.x + panel.w / 2, panel.y + panel.h / 2, "blur not supported", nullptr);
+    }
+}
+
 static void demoNinePatch(nvg::Context& vg, const nvg::Rect& c, float t, const DemoData& data)
 {
     const float w = 60 + (c.w - 80) * (0.5f + 0.5f * sinf(t * 0.8f));
@@ -2028,6 +2101,7 @@ void renderDrawCallsDemo(nvg::Context& vg, float x, float y, float width, float 
         {"textOnPath", [](nvg::Context& v, const nvg::Rect& c, float tt, const DemoData&) { demoTextOnPath(v, c, tt); }},
         {"textFill(Paint): gradient text", [](nvg::Context& v, const nvg::Rect& c, float tt, const DemoData&) { demoTextFill(v, c, tt); }},
         {"strokeOuterShadow / Inner / Outline", [](nvg::Context& v, const nvg::Rect& c, float tt, const DemoData&) { demoStrokeEffects(v, c, tt); }},
+        {"blurImage: Gaussian / Kawase / Box", demoBlur},
     };
 
     static_assert(std::size(entries) <= cols * rows);
