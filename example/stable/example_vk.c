@@ -18,8 +18,10 @@
 // NanoVG demo rendered with the Vulkan backend through the C API (nanovg_vk.h). C counterpart of
 // example/example_vk.cpp, using GLFW directly like the other C examples.
 //
-// Usage: example_stable_vk [--test N]   (same capture/compare mode as example_vk)
-// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha.
+// Usage: example_stable_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]   (as example_vk)
+// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha, F frosted glass, B filter,
+// [ / ] blur refresh interval, E soft panel edges, D depth of field at the mouse. Clicks on the demo's "blurImage"
+// and "blurImage(amount)" cells toggle the panels and depth of field.
 //
 
 #define VK_NO_PROTOTYPES
@@ -34,6 +36,7 @@
 #include "nanovg.h"
 #include "nanovg_vk.h"
 #include "demo.h"
+#include "blur_selftest_vg.h"
 #include "perf.h"
 
 #define FRAMES_IN_FLIGHT 2
@@ -323,6 +326,153 @@ static int createRenderPass(App* app)
     return vkOk(vkCreateRenderPass(app->device, &rpci, NULL, &app->renderPass), "vkCreateRenderPass");
 }
 
+// Frosted glass (--frosted, key F, or a click on the "blurImage" cell): on refresh frames the demo is rendered into `color` and blurred into `images`;
+// every frame draws the live demo plus panels filled with the kept blur.
+typedef struct FrostedVk {
+    VkRenderPass pass;  // compatible with app.renderPass; color ends in SHADER_READ_ONLY_OPTIMAL
+    VkImage colorImage;  // offscreen render of the demo, swapchain format and size
+    VkDeviceMemory colorMemory;
+    VkImageView colorView;
+    VkFramebuffer framebuffer;
+    int backdrop;  // NanoVG image wrapping colorView
+    FrostedImages images;  // blurs of backdrop, kept between refreshes (demo.h)
+    uint32_t width, height;
+    int valid;  // images hold the blurs the modes show
+    FrostedState state;
+} FrostedVk;
+
+// Same attachments and subpass as app.renderPass (so NanoVG's pipelines work in it), but the color image is sampled
+// afterwards. Also waits for earlier reads of the color image: the previous frame's blur may still be reading it.
+static int createFrostedPass(App* app, FrostedVk* fr)
+{
+    VkAttachmentDescription atts[2];
+    VkAttachmentReference colorRef = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference stencilRef = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass;
+    VkSubpassDependency deps[2];
+    VkRenderPassCreateInfo rpci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+
+    memset(atts, 0, sizeof(atts));
+    atts[0].format = app->colorFormat;
+    atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    atts[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    atts[1].format = app->stencilFormat;
+    atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    memset(&subpass, 0, sizeof(subpass));
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+    subpass.pDepthStencilAttachment = &stencilRef;
+
+    memset(deps, 0, sizeof(deps));
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    // The blur samples the result.
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    rpci.attachmentCount = 2;
+    rpci.pAttachments = atts;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &subpass;
+    rpci.dependencyCount = 2;
+    rpci.pDependencies = deps;
+    return vkOk(vkCreateRenderPass(app->device, &rpci, NULL, &fr->pass), "vkCreateRenderPass");
+}
+
+// Releases the images. The GPU must be idle (they may be in use by frames in flight otherwise).
+static void destroyFrostedImages(App* app, NVGcontext* vg, FrostedVk* fr)
+{
+    if (fr->backdrop != 0) nvgDeleteImage(vg, fr->backdrop);
+    frostedDeleteImages(vg, &fr->images);
+    if (fr->framebuffer) vkDestroyFramebuffer(app->device, fr->framebuffer, NULL);
+    if (fr->colorView) vkDestroyImageView(app->device, fr->colorView, NULL);
+    if (fr->colorImage) vkDestroyImage(app->device, fr->colorImage, NULL);
+    if (fr->colorMemory) vkFreeMemory(app->device, fr->colorMemory, NULL);
+    fr->backdrop = 0;
+    fr->framebuffer = VK_NULL_HANDLE;
+    fr->colorView = VK_NULL_HANDLE;
+    fr->colorImage = VK_NULL_HANDLE;
+    fr->colorMemory = VK_NULL_HANDLE;
+    fr->width = fr->height = 0;
+    fr->valid = 0;
+}
+
+// Creates the offscreen image (sharing app->stencilView) and the blur target at the swapchain's size.
+static int createFrostedImages(App* app, NVGcontext* vg, FrostedVk* fr)
+{
+    VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    VkMemoryRequirements req;
+    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    VkFramebufferCreateInfo fci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    VkImageView attachments[2];
+    const int w = (int)app->extent.width, h = (int)app->extent.height;
+    int imagesOk;
+
+    if (fr->pass == VK_NULL_HANDLE && !createFrostedPass(app, fr)) return 0;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = app->colorFormat;
+    ici.extent.width = app->extent.width;
+    ici.extent.height = app->extent.height;
+    ici.extent.depth = 1;
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!vkOk(vkCreateImage(app->device, &ici, NULL, &fr->colorImage), "vkCreateImage")) return 0;
+    vkGetImageMemoryRequirements(app->device, fr->colorImage, &req);
+    mai.allocationSize = req.size;
+    if (!findMemoryType(app, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &mai.memoryTypeIndex) && !findMemoryType(app, req.memoryTypeBits, 0, &mai.memoryTypeIndex)) return 0;
+    if (!vkOk(vkAllocateMemory(app->device, &mai, NULL, &fr->colorMemory), "vkAllocateMemory")) return 0;
+    vkBindImageMemory(app->device, fr->colorImage, fr->colorMemory, 0);
+    vci.image = fr->colorImage;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = app->colorFormat;
+    vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vci.subresourceRange.levelCount = 1;
+    vci.subresourceRange.layerCount = 1;
+    if (!vkOk(vkCreateImageView(app->device, &vci, NULL, &fr->colorView), "vkCreateImageView")) return 0;
+    attachments[0] = fr->colorView;
+    attachments[1] = app->stencilView;
+    fci.renderPass = fr->pass;
+    fci.attachmentCount = 2;
+    fci.pAttachments = attachments;
+    fci.width = app->extent.width;
+    fci.height = app->extent.height;
+    fci.layers = 1;
+    if (!vkOk(vkCreateFramebuffer(app->device, &fci, NULL, &fr->framebuffer), "vkCreateFramebuffer")) return 0;
+
+    fr->backdrop = nvgCreateImageFromHandleVk(vg, fr->colorView, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, NVG_IMAGE_PREMULTIPLIED);
+    imagesOk = frostedCreateImages(vg, &fr->images, w, h, NVG_IMAGE_PREMULTIPLIED);
+    fr->width = app->extent.width;
+    fr->height = app->extent.height;
+    fr->state.force = 1;
+    return fr->backdrop != 0 && imagesOk;
+}
+
 static void destroySwapchainResources(App* app)
 {
     uint32_t i;
@@ -609,6 +759,7 @@ void errorcb(int error, const char* desc)
 int blowup = 0;
 int screenshot = 0;
 int premult = 0;
+FrostedVk frosted;  // frosted.state.on: --frosted, F, or a click on the "blurImage" cell
 
 static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
 {
@@ -618,6 +769,20 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
     if (key == GLFW_KEY_SPACE && action == GLFW_PRESS) blowup = !blowup;
     if (key == GLFW_KEY_S && action == GLFW_PRESS) screenshot = 1;
     if (key == GLFW_KEY_P && action == GLFW_PRESS) premult = !premult;
+    if (action == GLFW_PRESS) frostedKey(&frosted.state, key);
+}
+
+// A left click on the demo's "blurImage" cell turns frosted glass on or off; on "blurImage(amount)", soft edges and
+// depth of field.
+static void mouseButton(GLFWwindow* window, int button, int action, int mods)
+{
+    double mx, my;
+    int w, h;
+    NVG_NOTUSED(mods);
+    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
+    glfwGetCursorPos(window, &mx, &my);
+    glfwGetWindowSize(window, &w, &h);
+    frostedClick(&frosted.state, (float)mx, (float)my, (float)w, (float)h);
 }
 
 static int parseTestCount(const char* s, int* out)
@@ -640,13 +805,32 @@ int main(int argc, char** argv)
     PerfGraph fps, cpuGraph, gpuGraph;
     double prevt = 0, cpuTime = 0;
     int testCount = 0, testRemaining, testRequested = 0, success = 1, swapchainOk = 1, i;
+    int blurTest = 0, blurSelfTestOk = 0;
+    double dumpAt = -1;  // --dump S: save dump.png at S seconds and exit  // --blur-test: blur self-test (see blur_selftest.h) on the first frame, then exit
+    NVGblurSelfTest blurSelfTest;
     int fbWidth = 0, fbHeight = 0;
     long long frameCounter = 0;
     const int sampleRate = 5;
     uint32_t frame = 0;
 
+    memset(&blurSelfTest, 0, sizeof(blurSelfTest));
+    memset(&frosted, 0, sizeof(frosted));
+    frostedInit(&frosted.state);
     for (i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--test")) {
+        if (!strcmp(argv[i], "--blur-test")) {
+            blurTest = 1;
+        } else if (!strcmp(argv[i], "--frosted")) {
+            frosted.state.on = 1;
+        } else if (!strcmp(argv[i], "--blur-interval") && i + 1 < argc) {
+            frosted.state.interval = atof(argv[++i]);
+            if (frosted.state.interval < 0) frosted.state.interval = 0;
+        } else if (!strcmp(argv[i], "--edges")) {
+            frosted.state.on = frosted.state.softEdges = 1;
+        } else if (!strcmp(argv[i], "--dof")) {
+            frosted.state.depthOfField = 1;
+        } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
+            dumpAt = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--test")) {
             if (i + 1 >= argc || !parseTestCount(argv[i + 1], &testCount)) {
                 printf("Invalid --test N value.\n");
                 return -1;
@@ -680,6 +864,7 @@ int main(int argc, char** argv)
         return -1;
     }
     glfwSetKeyCallback(window, key);
+    glfwSetMouseButtonCallback(window, mouseButton);
 
     glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
     if (!createInstance(&app) || !vkOk(glfwCreateWindowSurface(app.instance, window, NULL, &app.surface), "glfwCreateWindowSurface") || !createDevice(&app) || !chooseFormats(&app) ||
@@ -716,7 +901,7 @@ int main(int argc, char** argv)
 
     while (!glfwWindowShouldClose(window)) {
         double mx, my, t, dt;
-        int winWidth, winHeight, captureTest, captureKey, capture;
+        int winWidth, winHeight, captureBlur, captureTest, captureKey, capture, frostedOn;
         uint32_t imageIndex = 0;
         float pxRatio;
         VkResult res;
@@ -733,6 +918,7 @@ int main(int argc, char** argv)
         glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
         if (!swapchainOk || (uint32_t)fbWidth != app.extent.width || (uint32_t)fbHeight != app.extent.height) {
             swapchainOk = recreateSwapchain(&app, window);
+            destroyFrostedImages(&app, vg, &frosted);  // the GPU is idle; recreated below at the new size
             if (!swapchainOk) continue;  // minimized
         }
 
@@ -762,7 +948,9 @@ int main(int argc, char** argv)
         }
         pxRatio = (float)app.extent.width / (float)winWidth;
 
-        captureTest = testRemaining > 0 && frameCounter % sampleRate == 0;
+        if (dumpAt >= 0 && t >= dumpAt && !testRequested) screenshot = 1;
+        captureBlur = blurTest && frameCounter == 0;
+        captureTest = captureBlur || (testRemaining > 0 && frameCounter % sampleRate == 0);
         captureKey = screenshot && !testRequested;
         capture = (captureTest || captureKey) && app.canReadback && ensureReadback(&app, (VkDeviceSize)app.extent.width * app.extent.height * 4);
 
@@ -771,14 +959,51 @@ int main(int argc, char** argv)
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
 
+        if (captureBlur) {
+            // Blurs are recorded into the frame's command buffer, so they must come after nvgBeginFrameVk and
+            // outside the render pass.
+            nvgBeginFrameVk(vg, cmd, frame);
+            blurSelfTestOk = nvgBlurSelfTestCreate(vg, &blurSelfTest);
+        }
+
         memset(clears, 0, sizeof(clears));
-        if (!premult) {
+        if (blurTest) {
+            clears[0].color.float32[3] = 1.0f;
+        } else if (!premult) {
             clears[0].color.float32[0] = 0.3f;
             clears[0].color.float32[1] = 0.3f;
             clears[0].color.float32[2] = 0.32f;
             clears[0].color.float32[3] = 1.0f;
         }
         clears[1].depthStencil.depth = 1.0f;
+        // Frosted glass: on refresh frames, render the demo offscreen and blur it, outside the main pass. NanoVG
+        // records both into cmd, so nvgBeginFrameVk comes first.
+        frostedOn = frostedActive(&frosted.state) && !testRequested && !blurTest;
+        if (frostedOn) {
+            if (frosted.width != app.extent.width || frosted.height != app.extent.height) {
+                vkDeviceWaitIdle(app.device);
+                destroyFrostedImages(&app, vg, &frosted);
+                if (!createFrostedImages(&app, vg, &frosted)) destroyFrostedImages(&app, vg, &frosted);
+            }
+            nvgBeginFrameVk(vg, cmd, frame);
+            frostedTick(&frosted.state, t);
+            if (frosted.images.blurred != 0 && frostedRefreshDue(&frosted.state, t)) {
+                VkRenderPassBeginInfo obi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+                obi.renderPass = frosted.pass;
+                obi.framebuffer = frosted.framebuffer;
+                obi.renderArea.extent = app.extent;
+                obi.clearValueCount = 2;
+                obi.pClearValues = clears;
+                vkCmdBeginRenderPass(cmd, &obi, VK_SUBPASS_CONTENTS_INLINE);
+                nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
+                renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
+                nvgEndFrame(vg);
+                vkCmdEndRenderPass(cmd);
+                frosted.valid = frostedBlur(vg, &frosted.state, &frosted.images, frosted.backdrop, (float)winWidth, (float)winHeight, pxRatio, (float)mx, (float)my);
+                if (frosted.valid) frostedRefreshed(&frosted.state, t);
+            }
+        }
+
         rpbi.renderPass = app.renderPass;
         rpbi.framebuffer = app.framebuffers[imageIndex];
         rpbi.renderArea.extent = app.extent;
@@ -786,10 +1011,17 @@ int main(int argc, char** argv)
         rpbi.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-        nvgBeginFrameVk(vg, cmd, frame);
+        if (!captureBlur && !frostedOn) nvgBeginFrameVk(vg, cmd, frame);
         nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
-        renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
-        if (!testRequested) {
+        if (blurTest)
+            nvgBlurSelfTestDraw(vg, &blurSelfTest, pxRatio);
+        else
+            renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
+        if (frostedOn) {
+            if (frosted.valid) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, &frosted.images, &frosted.state);
+            if (frosted.state.on) renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : NULL, &frosted.state);
+        }
+        if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, &fps);
             renderGraph(vg, 5 + 200 + 5, 5, &cpuGraph);
             if (gpuTimer.supported) renderGraph(vg, 5 + 200 + 5 + 200 + 5, 5, &gpuGraph);
@@ -825,7 +1057,22 @@ int main(int argc, char** argv)
         res = vkQueuePresentKHR(app.queue, &pi);
         if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) swapchainOk = 0;
 
-        if (captureTest || captureKey) {
+        if (captureBlur) {
+            char msg[256] = "";
+            int ok = capture && blurSelfTestOk;
+            if (ok) {
+                unsigned char* px;
+                vkWaitForFences(app.device, 1, &app.fences[frame], VK_TRUE, UINT64_MAX);
+                px = readbackPixels(&app);
+                ok = px != NULL && blurSelfTestVerify(px, (int)app.extent.width, (int)app.extent.height, 1, msg, sizeof(msg));
+                free(px);
+            } else if (!capture) {
+                snprintf(msg, sizeof(msg), "swapchain images cannot be read back on this device");
+            }
+            printf(ok ? "blur self-test: PASS (%s)\n" : "blur self-test: FAIL: %s\n", msg);
+            success = ok;
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+        } else if (captureTest || captureKey) {
             int ok = capture;
             char fileName[64] = "dump.png";
             if (captureTest) {
@@ -847,6 +1094,10 @@ int main(int argc, char** argv)
                 if (testRemaining == 0) glfwSetWindowShouldClose(window, GLFW_TRUE);
             } else {
                 screenshot = 0;
+                if (dumpAt >= 0) {
+                    if (frostedOn) printf("blur type %d, %.1f blurs in the last second\n", frosted.valid ? frosted.state.type : -1, frosted.state.blursPerSecond);
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
+                }
             }
         }
 
@@ -855,10 +1106,13 @@ int main(int argc, char** argv)
     }
 
     vkDeviceWaitIdle(app.device);
+    if (blurTest) nvgBlurSelfTestFree(vg, &blurSelfTest);
+    destroyFrostedImages(&app, vg, &frosted);
+    if (frosted.pass) vkDestroyRenderPass(app.device, frosted.pass, NULL);
     freeDemoData(vg, &data);
     nvgDeleteVk(vg);
 
-    if (testRequested) {
+    if (testRequested || blurTest) {
         printf(success ? "Test passed!\n" : "Test failed!\n");
     } else {
         printf("Average Frame Time: %.2f ms\n", getGraphAverage(&fps) * 1000.0f);

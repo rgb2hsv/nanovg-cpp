@@ -41,6 +41,18 @@
 //
 // The render target needs a stencil attachment (cleared to 0 at the start of the pass).
 //
+// Context::blurImage renders with render passes of its own, so it must be called outside
+// any render pass. After beginFrameVk it records into that frame's command buffer (until
+// the next beginFrameVk), between the application's passes:
+//   beginFrameVk(ctx, cmd, i); [render the backdrop offscreen;] ctx.blurImage(src, dst, p);
+//   begin the main render pass; ctx.beginFrame(...); ... fill with ctx.backdropPattern(dst, a);
+// Before the first beginFrameVk it records into a command buffer of its own, submits it
+// and waits for it. Do not call it after submitting a frame's command buffer and before
+// the next beginFrameVk: it would record into that already-submitted buffer. The source may be any image, including one from
+// createImageFromHandleVk (in SHADER_READ_ONLY_OPTIMAL by the time the blur runs); the
+// target must be an RGBA image created by NanoVG without GenerateMipmaps. A blurred image
+// keeps its contents until it is blurred into again, so it can be drawn on later frames.
+//
 #pragma once
 
 #include "nanovg.hpp"
@@ -90,6 +102,8 @@ VkImageView imageHandleVk(Context& ctx, int image);
 
 #ifdef NANOVG_VK_IMPLEMENTATION
 
+#include "nanovg_blur.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -130,7 +144,9 @@ namespace vkdetail
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdPushConstants) \
     X(CmdDraw) X(CmdDrawIndexed) \
     X(CmdSetViewport) X(CmdSetScissor) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdClearColorImage) \
-    X(CmdBlitImage)
+    X(CmdBlitImage) \
+    X(CreateRenderPass) X(DestroyRenderPass) X(CreateFramebuffer) X(DestroyFramebuffer) \
+    X(CmdBeginRenderPass) X(CmdEndRenderPass)
 // clang-format on
 
 struct Functions {
@@ -279,6 +295,43 @@ struct TextureVk {
     int flags = 0;
     uint32_t mipLevels = 1;
     bool external = false;
+    // Image blur (renderBlurImage), created on first use: a set sampling the image linearly with clamped edges
+    // whatever its flags, and a framebuffer for rendering into it.
+    VkDescriptorSet blurSet = VK_NULL_HANDLE;
+    VkDescriptorPool blurSetPool = VK_NULL_HANDLE;
+    VkFramebuffer blurFramebuffer = VK_NULL_HANDLE;
+};
+
+// Push constants of the blur passes. Must match the Blur block in shaders/nanovg_vk_blur.frag.
+struct BlurPush {
+    float texel[2];
+    uint32_t flags;  // mode | ntaps << 4 | premulIn << 9 | unpremulOut << 10
+    float param;     // linear: center weight; Kawase: offset
+    float weights[16];
+    uint32_t offsets[8];  // half floats, two per element
+};
+static_assert(sizeof(BlurPush) == 112, "BlurPush must match the shader's push constant block");
+
+// Push constants of the variable blur's combine steps, in the same range. Must match the Combine block in
+// shaders/nanovg_vk_blur_combine.frag.
+struct CombinePush {
+    float xrow[4];  // gradient space x = xrow . (p, 1); w unused
+    float yrow[4];
+    float shape[4];  // extent, radius, feather
+    float alphas[2];
+    float srcSize[2];
+    float level;
+    float levels;
+    uint32_t flipY;
+};
+static_assert(sizeof(CombinePush) == 76 && sizeof(CombinePush) <= sizeof(BlurPush), "CombinePush must match the shader's push constant block");
+
+// A blur intermediate: a texture that is not in the id map.
+struct BlurScratchVk {
+    TextureVk tex;
+    int slot = -1;
+    unsigned int lastUse = 0;
+    unsigned int call = 0;  // the renderBlurImage call that last used it; that call's targets are never replaced
 };
 
 // Objects that may still be referenced by work in flight; released once their frame slot is reused.
@@ -288,6 +341,7 @@ struct Garbage {
     std::vector<VkImageView> views;
     std::vector<VkDeviceMemory> memory;
     std::vector<std::pair<VkDescriptorPool, VkDescriptorSet>> sets;
+    std::vector<VkFramebuffer> framebuffers;
 };
 
 struct FrameData {
@@ -355,6 +409,23 @@ struct VkContext {
     VkDescriptorSet boundTextureSet = VK_NULL_HANDLE;
     int32_t boundUniformBase = 0;
     int32_t pushedUniformIndex = -1;
+
+    // Image blur, created on first use.
+    VkShaderModule blurVertShader = VK_NULL_HANDLE;
+    VkShaderModule blurFragShader = VK_NULL_HANDLE;
+    VkRenderPass blurRenderPass = VK_NULL_HANDLE;
+    VkPipelineLayout blurPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline blurPipeline = VK_NULL_HANDLE;
+    // Variable blur: adds weighted levels into a target that blurClearRenderPass clears first.
+    VkShaderModule blurCombineFragShader = VK_NULL_HANDLE;
+    VkRenderPass blurClearRenderPass = VK_NULL_HANDLE;
+    VkPipeline blurCombinePipeline = VK_NULL_HANDLE;
+    bool blurFailed = false;
+    // Scratch targets, reused across calls. Usually at most kBlurScratchKeep; a call whose steps need more adds
+    // entries, since all of a call's targets must exist at once (they are resolved before recording).
+    std::vector<std::unique_ptr<BlurScratchVk>> blurScratch;
+    unsigned int blurUse = 0;
+    unsigned int blurCall = 0;
 };
 
 static const uint32_t kVertShaderCode[] = {
@@ -363,6 +434,18 @@ static const uint32_t kVertShaderCode[] = {
 
 static const uint32_t kFragShaderCode[] = {
 #include "shaders/nanovg_vk_frag.spv.inc"
+};
+
+static const uint32_t kBlurVertShaderCode[] = {
+#include "shaders/nanovg_vk_blur_vert.spv.inc"
+};
+
+static const uint32_t kBlurFragShaderCode[] = {
+#include "shaders/nanovg_vk_blur_frag.spv.inc"
+};
+
+static const uint32_t kBlurCombineFragShaderCode[] = {
+#include "shaders/nanovg_vk_blur_combine_frag.spv.inc"
 };
 
 constexpr uint32_t kSetsPerPool = 256;
@@ -428,6 +511,7 @@ static void releaseGarbage(VkContext* vk, Garbage& g)
     const VkDevice dev = vk->info.device;
     const VkAllocationCallbacks* alloc = vk->info.allocator;
     for (auto& [pool, set] : g.sets) vk->vk.FreeDescriptorSets(dev, pool, 1, &set);
+    for (VkFramebuffer fb : g.framebuffers) vk->vk.DestroyFramebuffer(dev, fb, alloc);
     for (VkImageView v : g.views) vk->vk.DestroyImageView(dev, v, alloc);
     for (VkImage i : g.images) vk->vk.DestroyImage(dev, i, alloc);
     for (VkBuffer b : g.buffers) vk->vk.DestroyBuffer(dev, b, alloc);
@@ -743,6 +827,8 @@ static void retireTexture(VkContext* vk, TextureVk& tex)
 {
     Garbage& g = currentFrame(vk).garbage;
     if (tex.set != VK_NULL_HANDLE) g.sets.emplace_back(tex.setPool, tex.set);
+    if (tex.blurSet != VK_NULL_HANDLE) g.sets.emplace_back(tex.blurSetPool, tex.blurSet);
+    if (tex.blurFramebuffer != VK_NULL_HANDLE) g.framebuffers.push_back(tex.blurFramebuffer);
     if (!tex.external) {
         if (tex.view != VK_NULL_HANDLE) g.views.push_back(tex.view);
         if (tex.image != VK_NULL_HANDLE) g.images.push_back(tex.image);
@@ -777,7 +863,8 @@ static int renderCreateTexture(void* uptr, int type, int w, int h, int imageFlag
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (tex->mipLevels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    // RGBA images can also be rendered into, as the target of renderBlurImage.
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (tex->mipLevels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) | (rgba ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool ok = check(vk, vk->vk.CreateImage(dev, &ici, alloc, &tex->image), "vkCreateImage");
@@ -1638,6 +1725,419 @@ static void renderShape(void* uptr, Paint* paint, CompositeOperationState compos
     pushCall(vk, call, 1);
 }
 
+//
+// Image blur (Params::renderBlurImage): executes the steps planned by nanovg_blur.h as render passes into
+// RGBA8 targets, recorded into the frame's command buffer when beginFrameVk has selected one, else into a
+// one-time command buffer that is submitted and waited for.
+//
+
+static uint32_t floatToHalf(float f)
+{
+    uint32_t x;
+    std::memcpy(&x, &f, sizeof(x));
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const int32_t exp = static_cast<int32_t>((x >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = x & 0x7fffffu;
+    if (exp <= 0) return sign;                // tiny offsets are 0 for the blur
+    if (exp >= 31) return sign | 0x7c00u;     // never reached: offsets are below 64
+    mant += 0x1000u;                          // round to nearest
+    if (mant & 0x800000u) return sign | ((static_cast<uint32_t>(exp) + 1) << 10);
+    return sign | (static_cast<uint32_t>(exp) << 10) | (mant >> 13);
+}
+
+static bool createBlurObjects(VkContext* vk)
+{
+    const VkDevice dev = vk->info.device;
+    const VkAllocationCallbacks* alloc = vk->info.allocator;
+    VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    smci.codeSize = sizeof(kBlurVertShaderCode);
+    smci.pCode = kBlurVertShaderCode;
+    if (!check(vk, vk->vk.CreateShaderModule(dev, &smci, alloc, &vk->blurVertShader), "vkCreateShaderModule")) return false;
+    smci.codeSize = sizeof(kBlurFragShaderCode);
+    smci.pCode = kBlurFragShaderCode;
+    if (!check(vk, vk->vk.CreateShaderModule(dev, &smci, alloc, &vk->blurFragShader), "vkCreateShaderModule")) return false;
+    smci.codeSize = sizeof(kBlurCombineFragShaderCode);
+    smci.pCode = kBlurCombineFragShaderCode;
+    if (!check(vk, vk->vk.CreateShaderModule(dev, &smci, alloc, &vk->blurCombineFragShader), "vkCreateShaderModule")) return false;
+
+    VkAttachmentDescription att{};
+    att.format = VK_FORMAT_R8G8B8A8_UNORM;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;  // every pass covers the whole target
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    // Earlier color writes (a previous step, or the application's offscreen pass that drew src) are visible to
+    // this pass's reads, and earlier reads of the target (draws of the image in flight on this queue) finish
+    // before it is overwritten; this pass's writes are visible to later fragment shader reads.
+    VkSubpassDependency deps[2]{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    VkRenderPassCreateInfo rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &att;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &sub;
+    rpci.dependencyCount = 2;
+    rpci.pDependencies = deps;
+    if (!check(vk, vk->vk.CreateRenderPass(dev, &rpci, alloc, &vk->blurRenderPass), "vkCreateRenderPass")) return false;
+    // The same pass clearing its target, for the combine steps (compatible, so it uses the same framebuffers).
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    if (!check(vk, vk->vk.CreateRenderPass(dev, &rpci, alloc, &vk->blurClearRenderPass), "vkCreateRenderPass")) return false;
+
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BlurPush)};
+    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    plci.setLayoutCount = 1;
+    plci.pSetLayouts = &vk->textureSetLayout;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &pcr;
+    if (!check(vk, vk->vk.CreatePipelineLayout(dev, &plci, alloc, &vk->blurPipelineLayout), "vkCreatePipelineLayout")) return false;
+
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &cba;
+    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = 2;
+    dyn.pDynamicStates = dynamicStates;
+    VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vk->blurVertShader;
+    stages[0].pName = "main";
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = vk->blurFragShader;
+    stages[1].pName = "main";
+    VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pci.stageCount = 2;
+    pci.pStages = stages;
+    pci.pVertexInputState = &vi;
+    pci.pInputAssemblyState = &ia;
+    pci.pViewportState = &vp;
+    pci.pRasterizationState = &rs;
+    pci.pMultisampleState = &ms;
+    pci.pDepthStencilState = &ds;
+    pci.pColorBlendState = &cb;
+    pci.pDynamicState = &dyn;
+    pci.layout = vk->blurPipelineLayout;
+    pci.renderPass = vk->blurRenderPass;
+    pci.subpass = 0;
+    if (!check(vk, vk->vk.CreateGraphicsPipelines(dev, vk->pipelineCache, 1, &pci, alloc, &vk->blurPipeline), "vkCreateGraphicsPipelines")) return false;
+
+    // Combine: additive, since the levels' weights sum to 1 at every pixel.
+    stages[1].module = vk->blurCombineFragShader;
+    cba.blendEnable = VK_TRUE;
+    cba.srcColorBlendFactor = cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.srcAlphaBlendFactor = cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.colorBlendOp = cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    pci.renderPass = vk->blurClearRenderPass;
+    return check(vk, vk->vk.CreateGraphicsPipelines(dev, vk->pipelineCache, 1, &pci, alloc, &vk->blurCombinePipeline), "vkCreateGraphicsPipelines");
+}
+
+// The descriptor set a blur pass samples tex through (linear, clamped, level 0), created on first use.
+static VkDescriptorSet blurSourceSet(VkContext* vk, TextureVk& tex)
+{
+    if (tex.blurSet != VK_NULL_HANDLE) return tex.blurSet;
+    const VkSampler sampler = getSampler(vk, 0, 1);
+    if (sampler == VK_NULL_HANDLE || !allocateDescriptorSet(vk, vk->textureSetLayout, &tex.blurSet, &tex.blurSetPool)) return VK_NULL_HANDLE;
+    VkDescriptorImageInfo ii{sampler, tex.view, tex.layout};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = tex.blurSet;
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    vk->vk.UpdateDescriptorSets(vk->info.device, 1, &w, 0, nullptr);
+    return tex.blurSet;
+}
+
+static VkFramebuffer blurTargetFramebuffer(VkContext* vk, TextureVk& tex)
+{
+    if (tex.blurFramebuffer != VK_NULL_HANDLE) return tex.blurFramebuffer;
+    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fci.renderPass = vk->blurRenderPass;
+    fci.attachmentCount = 1;
+    fci.pAttachments = &tex.view;
+    fci.width = static_cast<uint32_t>(tex.width);
+    fci.height = static_cast<uint32_t>(tex.height);
+    fci.layers = 1;
+    if (!check(vk, vk->vk.CreateFramebuffer(vk->info.device, &fci, vk->info.allocator, &tex.blurFramebuffer), "vkCreateFramebuffer")) tex.blurFramebuffer = VK_NULL_HANDLE;
+    return tex.blurFramebuffer;
+}
+
+constexpr size_t kBlurScratchKeep = 8;
+
+// A scratch target for step endpoint `slot` at w x h for blur call vk->blurCall, reused across calls. When none
+// matches, an entry not used by this call is replaced (the least recently used, its objects retired since recorded
+// passes may still use them) once the cache holds kBlurScratchKeep entries; otherwise the cache grows.
+static TextureVk* blurScratch(VkContext* vk, int slot, int w, int h)
+{
+    BlurScratchVk* best = nullptr;
+    for (auto& entry : vk->blurScratch) {
+        BlurScratchVk& s = *entry;
+        if (s.tex.image != VK_NULL_HANDLE && s.slot == slot && s.tex.width == w && s.tex.height == h) {
+            s.lastUse = ++vk->blurUse;
+            s.call = vk->blurCall;
+            return &s.tex;
+        }
+        if (s.call == vk->blurCall && s.tex.image != VK_NULL_HANDLE) continue;  // in use by this call
+        if (best == nullptr || s.tex.image == VK_NULL_HANDLE || (best->tex.image != VK_NULL_HANDLE && s.lastUse < best->lastUse)) best = &s;
+    }
+    if (best == nullptr || (best->tex.image != VK_NULL_HANDLE && vk->blurScratch.size() < kBlurScratchKeep)) {
+        vk->blurScratch.push_back(std::make_unique<BlurScratchVk>());
+        best = vk->blurScratch.back().get();
+    }
+    if (best->tex.image != VK_NULL_HANDLE) retireTexture(vk, best->tex);
+    const VkDevice dev = vk->info.device;
+    const VkAllocationCallbacks* alloc = vk->info.allocator;
+    TextureVk& tex = best->tex;
+    tex.width = w;
+    tex.height = h;
+    tex.type = static_cast<int>(Texture::Rgba);
+    tex.flags = to_underlying(ImageFlags::Premultiplied);
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool ok = check(vk, vk->vk.CreateImage(dev, &ici, alloc, &tex.image), "vkCreateImage");
+    if (ok) {
+        VkMemoryRequirements req;
+        vk->vk.GetImageMemoryRequirements(dev, tex.image, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        ok = findMemoryType(vk, req.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &mai.memoryTypeIndex) && check(vk, vk->vk.AllocateMemory(dev, &mai, alloc, &tex.memory), "vkAllocateMemory") &&
+             check(vk, vk->vk.BindImageMemory(dev, tex.image, tex.memory, 0), "vkBindImageMemory");
+    }
+    if (ok) {
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = tex.image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = ici.format;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        ok = check(vk, vk->vk.CreateImageView(dev, &vci, alloc, &tex.view), "vkCreateImageView");
+    }
+    if (!ok) {
+        retireTexture(vk, tex);
+        return nullptr;
+    }
+    best->slot = slot;
+    best->lastUse = ++vk->blurUse;
+    best->call = vk->blurCall;
+    return &tex;
+}
+
+static int renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount)
+{
+    VkContext* vk = static_cast<VkContext*>(uptr);
+    if (vk->blurFailed) return 0;
+    TextureVk* srcTex = findTexture(vk, src);
+    TextureVk* dstTex = findTexture(vk, dst);
+    // The target must be one of NanoVG's own single-level RGBA images (a view of an application image cannot
+    // be rendered into, as the image behind it is unknown).
+    if (srcTex == nullptr || dstTex == nullptr || dstTex->external || dstTex->type != static_cast<int>(Texture::Rgba) || dstTex->mipLevels != 1) return 0;
+
+    NVGblurPlan plan;
+    const float sx = radius * static_cast<float>(dstTex->width) / static_cast<float>(srcTex->width);
+    const float sy = radius * static_cast<float>(dstTex->height) / static_cast<float>(srcTex->height);
+    if (!nvg__blurMakePlan(type, sx, sy, passes, &plan)) return 0;
+    const int srcPremul = (srcTex->flags & ImageFlags::Premultiplied) != 0 || srcTex->type != static_cast<int>(Texture::Rgba);
+    const int dstPremul = (dstTex->flags & ImageFlags::Premultiplied) != 0;
+    // An amount over nothing to blur is a plain copy, as is radius 0 without one.
+    const int levels = amount ? nvg__blurVarLevels(sx, sy) : 0;
+
+    // All steps of the call, each with the plan its pass indexes (-1 for combine steps). A variable blur
+    // (nanovg_blur.h) computes levels 0..levels from src, then adds them into dst weighted by the amount.
+    std::vector<NVGblurPlan> plans;
+    std::vector<NVGblurStep> steps;
+    std::vector<int> stepPlan;
+    NVGblurStep chunk[NVG_BLUR_MAX_STEPS];
+    if (levels == 0) {
+        const int n = nvg__blurMakeSteps(&plan, srcTex->width, srcTex->height, dstTex->width, dstTex->height, srcPremul, dstPremul, src == dst, chunk);
+        if (n == 0) return src == dst && plan.npasses == 0 ? 1 : 0;
+        plans.push_back(plan);
+        steps.assign(chunk, chunk + n);
+        stepPlan.assign(n, 0);
+    } else {
+        int level0IsSrc = 0;
+        for (int k = 0; k <= levels; k++) {
+            const float scale = k == 0 ? 0.0f : static_cast<float>(std::ldexp(1.0, k - levels));
+            if (!nvg__blurMakePlan(type, sx * scale, sy * scale, type == 1 ? 0 : passes, &plan)) return 0;
+            const int n = nvg__blurMakeLevelSteps(&plan, srcTex->width, srcTex->height, dstTex->width, dstTex->height, srcPremul, k, chunk);
+            if (k == 0 && n == 0) level0IsSrc = 1;
+            plans.push_back(plan);
+            steps.insert(steps.end(), chunk, chunk + n);
+            stepPlan.insert(stepPlan.end(), n, k);
+        }
+        const int n = nvg__blurMakeCombineSteps(levels, dstTex->width, dstTex->height, dstPremul, src == dst, level0IsSrc, chunk);
+        steps.insert(steps.end(), chunk, chunk + n);
+        stepPlan.insert(stepPlan.end(), n, -1);
+    }
+    const int nsteps = static_cast<int>(steps.size());
+
+    if (vk->blurPipeline == VK_NULL_HANDLE && !createBlurObjects(vk)) {
+        vk->blurFailed = true;
+        return 0;
+    }
+
+    // Resolve every endpoint before recording, so a failure records nothing. Each needed scratch target stays
+    // distinct for the whole call.
+    ++vk->blurCall;
+    std::vector<TextureVk*> from(nsteps), to(nsteps);
+    TextureVk* slots[NVG_BLUR_SLOTS] = {};
+    for (int i = 0; i < nsteps; i++) {
+        const NVGblurStep& st = steps[i];
+        from[i] = st.from == NVG_BLUR_IMG_SRC ? srcTex : slots[st.from];
+        to[i] = st.to == NVG_BLUR_IMG_DST ? dstTex : blurScratch(vk, st.to, st.w, st.h);
+        if (from[i] == nullptr || to[i] == nullptr) return 0;
+        if (st.to >= 0) slots[st.to] = to[i];
+    }
+    // blurScratch may retire scratch objects, never textures in the id map, so srcTex/dstTex stay valid.
+    for (int i = 0; i < nsteps; i++) {
+        if (blurSourceSet(vk, *from[i]) == VK_NULL_HANDLE || blurTargetFramebuffer(vk, *to[i]) == VK_NULL_HANDLE) return 0;
+    }
+
+    FrameData& f = currentFrame(vk);
+    VkCommandBuffer cmd = f.cmd;
+    const bool oneShot = cmd == VK_NULL_HANDLE;
+    if (oneShot) {
+        // No frame yet: record after any pending uploads in the upload command buffer, then submit and wait.
+        if (!beginUploads(vk)) return 0;
+        cmd = f.uploadCmd;
+    } else {
+        // Texture uploads recorded so far (e.g. src's pixels) must execute before the frame's command buffer.
+        submitUploads(vk);
+    }
+
+    for (int i = 0; i < nsteps; i++) {
+        const NVGblurStep& st = steps[i];
+        const VkRect2D area{{0, 0}, {static_cast<uint32_t>(st.w), static_cast<uint32_t>(st.h)}};
+        if (st.pass == NVG_BLUR_PASS_COMBINE) {
+            // All combine steps add into one target inside one render pass, which clears it first.
+            if (st.clear) {
+                VkClearValue clear{};
+                VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+                rpbi.renderPass = vk->blurClearRenderPass;
+                rpbi.framebuffer = to[i]->blurFramebuffer;
+                rpbi.renderArea = area;
+                rpbi.clearValueCount = 1;
+                rpbi.pClearValues = &clear;
+                vk->vk.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                vk->vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->blurCombinePipeline);
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(st.w), static_cast<float>(st.h), 0.0f, 1.0f};
+                vk->vk.CmdSetViewport(cmd, 0, 1, &viewport);
+                vk->vk.CmdSetScissor(cmd, 0, 1, &area);
+            }
+            CombinePush pc{};
+            pc.xrow[0] = amount->invxform[0];
+            pc.xrow[1] = amount->invxform[2];
+            pc.xrow[2] = amount->invxform[4];
+            pc.yrow[0] = amount->invxform[1];
+            pc.yrow[1] = amount->invxform[3];
+            pc.yrow[2] = amount->invxform[5];
+            pc.shape[0] = amount->extent[0];
+            pc.shape[1] = amount->extent[1];
+            pc.shape[2] = amount->radius;
+            pc.shape[3] = amount->feather;
+            pc.alphas[0] = amount->innerAlpha;
+            pc.alphas[1] = amount->outerAlpha;
+            pc.srcSize[0] = static_cast<float>(srcTex->width);
+            pc.srcSize[1] = static_cast<float>(srcTex->height);
+            pc.level = static_cast<float>(st.level);
+            pc.levels = static_cast<float>(levels);
+            pc.flipY = (srcTex->flags & ImageFlags::Flipy) != 0 ? 1u : 0u;
+            vk->vk.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->blurPipelineLayout, 0, 1, &from[i]->blurSet, 0, nullptr);
+            vk->vk.CmdPushConstants(cmd, vk->blurPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            vk->vk.CmdDraw(cmd, 3, 1, 0, 0);
+            if (i + 1 == nsteps || steps[i + 1].pass != NVG_BLUR_PASS_COMBINE || steps[i + 1].clear) vk->vk.CmdEndRenderPass(cmd);
+            continue;
+        }
+
+        BlurPush pc{};
+        pc.texel[0] = 1.0f / static_cast<float>(from[i]->width);
+        pc.texel[1] = 1.0f / static_cast<float>(from[i]->height);
+        uint32_t mode = 0;
+        if (st.pass >= 0) {
+            const NVGblurPass& p = plans[stepPlan[i]].passes[st.pass];
+            if (p.kind == NVG_BLURPASS_KAWASE) {
+                mode = 3;
+                pc.param = p.kawase;
+            } else {
+                mode = p.kind == NVG_BLURPASS_LINEAR_H ? 1 : 2;
+                pc.param = p.center;
+                mode |= static_cast<uint32_t>(p.ntaps) << 4;
+                for (int t = 0; t < p.ntaps; t++) {
+                    pc.weights[t] = p.weights[t];
+                    pc.offsets[t / 2] |= floatToHalf(p.offsets[t]) << (16 * (t % 2));
+                }
+            }
+        }
+        pc.flags = mode | (st.premulIn ? 1u << 9 : 0u) | (st.unpremulOut ? 1u << 10 : 0u);
+
+        VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rpbi.renderPass = vk->blurRenderPass;
+        rpbi.framebuffer = to[i]->blurFramebuffer;
+        rpbi.renderArea = area;
+        vk->vk.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        vk->vk.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->blurPipeline);
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(st.w), static_cast<float>(st.h), 0.0f, 1.0f};
+        vk->vk.CmdSetViewport(cmd, 0, 1, &viewport);
+        vk->vk.CmdSetScissor(cmd, 0, 1, &area);
+        vk->vk.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->blurPipelineLayout, 0, 1, &from[i]->blurSet, 0, nullptr);
+        vk->vk.CmdPushConstants(cmd, vk->blurPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        vk->vk.CmdDraw(cmd, 3, 1, 0, 0);
+        vk->vk.CmdEndRenderPass(cmd);
+    }
+
+    if (oneShot) {
+        submitUploads(vk);
+        if (f.uploadInFlight) {
+            vk->vk.WaitForFences(vk->info.device, 1, &f.uploadFence, VK_TRUE, UINT64_MAX);
+            f.uploadInFlight = false;
+            f.stagingUsed = 0;
+        }
+    }
+    return 1;
+}
+
 static void renderDelete(void* uptr)
 {
     VkContext* vk = static_cast<VkContext*>(uptr);
@@ -1651,6 +2151,8 @@ static void renderDelete(void* uptr)
 
         for (TextureVk& t : vk->textures)
             if (t.id != 0) retireTexture(vk, t);
+        for (auto& s : vk->blurScratch)
+            if (s->tex.image != VK_NULL_HANDLE) retireTexture(vk, s->tex);
         for (FrameData& f : vk->frames) {
             releaseGarbage(vk, f.garbage);
             destroyBufferNow(vk, f.vertices);
@@ -1670,6 +2172,14 @@ static void renderDelete(void* uptr)
         if (vk->textureSetLayout != VK_NULL_HANDLE) vk->vk.DestroyDescriptorSetLayout(dev, vk->textureSetLayout, alloc);
         if (vk->vertShader != VK_NULL_HANDLE) vk->vk.DestroyShaderModule(dev, vk->vertShader, alloc);
         if (vk->fragShader != VK_NULL_HANDLE) vk->vk.DestroyShaderModule(dev, vk->fragShader, alloc);
+        if (vk->blurPipeline != VK_NULL_HANDLE) vk->vk.DestroyPipeline(dev, vk->blurPipeline, alloc);
+        if (vk->blurCombinePipeline != VK_NULL_HANDLE) vk->vk.DestroyPipeline(dev, vk->blurCombinePipeline, alloc);
+        if (vk->blurClearRenderPass != VK_NULL_HANDLE) vk->vk.DestroyRenderPass(dev, vk->blurClearRenderPass, alloc);
+        if (vk->blurCombineFragShader != VK_NULL_HANDLE) vk->vk.DestroyShaderModule(dev, vk->blurCombineFragShader, alloc);
+        if (vk->blurPipelineLayout != VK_NULL_HANDLE) vk->vk.DestroyPipelineLayout(dev, vk->blurPipelineLayout, alloc);
+        if (vk->blurRenderPass != VK_NULL_HANDLE) vk->vk.DestroyRenderPass(dev, vk->blurRenderPass, alloc);
+        if (vk->blurVertShader != VK_NULL_HANDLE) vk->vk.DestroyShaderModule(dev, vk->blurVertShader, alloc);
+        if (vk->blurFragShader != VK_NULL_HANDLE) vk->vk.DestroyShaderModule(dev, vk->blurFragShader, alloc);
     }
     delete vk;
 }
@@ -1708,6 +2218,7 @@ static VkContext* newContext(const VkCreateInfo& createInfo, int flags, Params* 
     params->renderShape = renderShape;
     params->renderMaskedPaint = renderMaskedPaint;
     params->renderStrokeEffect = renderStrokeEffect;
+    params->renderBlurImage = renderBlurImage;
     params->renderDelete = renderDelete;
     params->userPtr = vk;
     params->edgeAntiAlias = (flags & CreateFlags::Antialias) ? 1 : 0;

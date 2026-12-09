@@ -535,6 +535,52 @@ NVGpaint nvgRadialGradient(NVGcontext* ctx, float cx, float cy, float inr, float
 // The gradient is transformed by the current transform when it is passed to nvgFillPaint() or nvgStrokePaint().
 NVGpaint nvgImagePattern(NVGcontext* ctx, float ox, float oy, float ex, float ey, float angle, int image, float alpha);
 
+// Creates an image pattern covering the whole frame, (0,0) to the nvgBeginFrame() window size, in screen
+// space whatever the current transform. Fill a panel shape with it to show a blurred backdrop behind the panel.
+NVGpaint nvgBackdropPattern(NVGcontext* ctx, int image, float alpha);
+
+//
+// Blur
+//
+// nvgBlurImage() blurs image src into image dst on the GPU. It is the only call that computes a blur: dst keeps
+// the result and drawing it reuses it, so the application decides when to recompute. Call it outside
+// nvgBeginFrame()/nvgEndFrame() (on Vulkan, outside a render pass; see nanovg_vk.h). dst may be smaller than src
+// (cheaper; radius is scaled to match), or the same image (in place). Edges clamp; colors are blurred
+// premultiplied; give dst the same NVG_IMAGE_FLIPY flag as src. All filters are calibrated so radius (the
+// Gaussian standard deviation, in src pixels) gives the same blurriness. Returns 1 on success, 0 changing
+// nothing without backend support, for unknown images or invalid parameters, or inside a frame.
+
+enum NVGblurType {
+    NVG_BLUR_GAUSSIAN = 0,  // separable, linear-sampled taps; best quality
+    NVG_BLUR_KAWASE = 1,    // repeated 4-tap passes; cheapest for large radii
+    NVG_BLUR_BOX = 2,       // `passes` separable box passes (3 by default)
+};
+
+typedef struct NVGblurParams {
+    int type;      // NVGblurType
+    float radius;  // Gaussian standard deviation in src pixels
+    int passes;    // Box: passes per axis (0 = 3). Kawase: 0 = from radius, else offsets 0.5, 1.5, ... Gaussian: ignored.
+} NVGblurParams;
+
+int nvgBlurImage(NVGcontext* ctx, int src, int dst, const NVGblurParams* params);
+
+// As nvgBlurImage, but how much each pixel is blurred follows a gradient: amount is an nvgLinearGradient,
+// nvgRadialGradient or nvgBoxGradient in src pixel coordinates ((0, 0) is the top-left of src as drawn),
+// whose alpha is the fraction of radius at that pixel (transparent = sharp, opaque = full; RGB ignored).
+// For depth of field and panels whose blur fades in from their edges. Returns 0 also for an image paint.
+// See nvg::Context::blurImage.
+int nvgBlurImageVariable(NVGcontext* ctx, int src, int dst, const NVGblurParams* params, NVGpaint amount);
+
+// The per-pixel amount handed to renderBlurImage (see nvg::BlurAmount).
+typedef struct NVGblurAmount {
+    float invxform[6];
+    float extent[2];
+    float radius;
+    float feather;
+    float innerAlpha;
+    float outerAlpha;
+} NVGblurAmount;
+
 //
 // Scissoring
 //
@@ -963,6 +1009,10 @@ struct NVGparams {
     // use a linear antialiasing ramp and nvgStrokeInnerShadow is skipped.
     void (*renderStrokeEffect)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const float* effect,
                                const NVGpath* paths, int npaths);
+    // Optional (may be NULL): blurs image src into dst (see nvgBlurImage); type is an NVGblurType, radius the
+    // Gaussian sigma in src pixels, amount NULL or the per-pixel amount. Returns 1 on success. See
+    // nvg::Params::renderBlurImage.
+    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, const NVGblurAmount* amount);
 };
 typedef struct NVGparams NVGparams;
 

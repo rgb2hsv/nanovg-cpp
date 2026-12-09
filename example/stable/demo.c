@@ -1,4 +1,5 @@
 #include "demo.h"
+#include "../demo_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -990,6 +991,43 @@ int loadDemoData(NVGcontext* vg, DemoData* data)
         return -1;
     }
 
+    // Blur the photo once with each filter; the results are kept and drawn every frame.
+    {
+        int bw = 0, bh = 0;
+        data->blurSource = data->images[1];
+        nvgImageSize(vg, data->blurSource, &bw, &bh);
+        data->blurOk = 1;
+        for (i = 0; i < 3; i++) {
+            NVGblurParams params;
+            params.type = (enum NVGblurType)i;  // Gaussian, Kawase, Box
+            params.radius = 6.0f;
+            params.passes = 0;
+            data->blurred[i] = nvgCreateImageRGBA(vg, bw / 2 > 1 ? bw / 2 : 1, bh / 2 > 1 ? bh / 2 : 1, NVG_IMAGE_PREMULTIPLIED, NULL);
+            if (data->blurred[i] == 0 || !nvgBlurImage(vg, data->blurSource, data->blurred[i], &params)) data->blurOk = 0;
+        }
+        if (!data->blurOk) {
+            for (i = 0; i < 3; i++) {
+                if (data->blurred[i] != 0) nvgDeleteImage(vg, data->blurred[i]);
+                data->blurred[i] = data->blurSource;
+            }
+        }
+
+        // And once with an amount: sharp around a focus spot, blurrier with distance from it (depth of field).
+        {
+            NVGblurParams params;
+            NVGpaint focus = nvgRadialGradient(vg, bw * 0.5f, bh * 0.45f, bw * 0.1f, bw * 0.45f, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255));
+            params.type = NVG_BLUR_GAUSSIAN;
+            params.radius = 5.0f;
+            params.passes = 0;
+            data->focusBlurred = nvgCreateImageRGBA(vg, bw, bh, NVG_IMAGE_PREMULTIPLIED, NULL);
+            data->focusOk = data->focusBlurred != 0 && nvgBlurImageVariable(vg, data->blurSource, data->focusBlurred, &params, focus);
+            if (!data->focusOk) {
+                if (data->focusBlurred != 0) nvgDeleteImage(vg, data->focusBlurred);
+                data->focusBlurred = data->blurSource;
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -1001,6 +1039,201 @@ void freeDemoData(NVGcontext* vg, DemoData* data)
 
     for (i = 0; i < 12; i++) nvgDeleteImage(vg, data->images[i]);
     if (data->ninePatch != 0) nvgDeleteImage(vg, data->ninePatch);
+    if (data->blurOk)
+        for (i = 0; i < 3; i++) nvgDeleteImage(vg, data->blurred[i]);
+    if (data->focusOk) nvgDeleteImage(vg, data->focusBlurred);
+}
+
+void frostedInit(FrostedState* f)
+{
+    memset(f, 0, sizeof(*f));
+    f->type = NVG_BLUR_GAUSSIAN;
+    f->interval = 0.2;
+    f->lastRefresh = -1e9;
+    f->force = 1;
+}
+
+int frostedRefreshDue(const FrostedState* f, double t)
+{
+    return f->force || t - f->lastRefresh >= f->interval;
+}
+
+void frostedRefreshed(FrostedState* f, double t)
+{
+    f->lastRefresh = t;
+    f->force = 0;
+    f->blursThisWindow++;
+}
+
+void frostedTick(FrostedState* f, double t)
+{
+    if (t - f->windowStart < 1.0) return;
+    f->blursPerSecond = (float)(f->blursThisWindow / (t - f->windowStart));
+    f->blursThisWindow = 0;
+    f->windowStart = t;
+}
+
+int frostedKey(FrostedState* f, int key)
+{
+    if (key == 70) {  // GLFW_KEY_F (GLFW key codes are ASCII for these)
+        f->on = !f->on;
+        f->force = 1;
+    } else if (key == 66) {  // GLFW_KEY_B
+        f->type = (f->type + 1) % 3;
+        f->force = 1;
+    } else if (key == 91) {  // GLFW_KEY_LEFT_BRACKET
+        f->interval = f->interval > 1.0 / 60.0 ? f->interval * 0.5 : 0.0;
+    } else if (key == 93) {  // GLFW_KEY_RIGHT_BRACKET
+        f->interval = f->interval > 0.0 ? (f->interval * 2.0 < 8.0 ? f->interval * 2.0 : 8.0) : 1.0 / 60.0;
+    } else if (key == 69) {  // GLFW_KEY_E
+        f->softEdges = !f->softEdges;
+        f->force = 1;
+    } else if (key == 68) {  // GLFW_KEY_D
+        f->depthOfField = !f->depthOfField;
+        f->force = 1;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+int frostedClick(FrostedState* f, float mx, float my, float width, float height)
+{
+    const int tile = demoTileAt(mx, my, width, height);
+    if (tile == DEMO_TILE_BLUR) {
+        f->on = !f->on;
+    } else if (tile == DEMO_TILE_FOCUS_BLUR) {
+        f->depthOfField = !f->depthOfField;
+    } else {
+        return 0;
+    }
+    f->force = 1;
+    return 1;
+}
+
+int frostedActive(const FrostedState* f)
+{
+    return f->on || f->depthOfField;
+}
+
+#define FROSTED_CORNER 14.0f
+
+// Panel i of the frosted examples, in window units.
+static NVGrect frostedPanel(int i, float width, float height)
+{
+    const float pw = width * 0.26f, ph = height * 0.22f, gap = (width - 3 * pw) / 4;
+    NVGrect r;
+    r.x = gap + i * (pw + gap);
+    r.y = height * 0.30f + (i - 1) * height * 0.06f;
+    r.w = pw;
+    r.h = ph;
+    return r;
+}
+
+int frostedCreateImages(NVGcontext* vg, FrostedImages* img, int srcW, int srcH, int imageFlags)
+{
+    const int hw = srcW / 2 > 1 ? srcW / 2 : 1, hh = srcH / 2 > 1 ? srcH / 2 : 1;
+    int i;
+    img->blurred = nvgCreateImageRGBA(vg, hw, hh, imageFlags, NULL);
+    for (i = 0; i < 3; i++) img->edges[i] = nvgCreateImageRGBA(vg, hw, hh, imageFlags, NULL);
+    img->dof = nvgCreateImageRGBA(vg, srcW, srcH, imageFlags, NULL);
+    if (img->blurred != 0 && img->edges[0] != 0 && img->edges[1] != 0 && img->edges[2] != 0 && img->dof != 0) return 1;
+    frostedDeleteImages(vg, img);
+    return 0;
+}
+
+void frostedDeleteImages(NVGcontext* vg, FrostedImages* img)
+{
+    int i;
+    if (img->blurred != 0) nvgDeleteImage(vg, img->blurred);
+    for (i = 0; i < 3; i++)
+        if (img->edges[i] != 0) nvgDeleteImage(vg, img->edges[i]);
+    if (img->dof != 0) nvgDeleteImage(vg, img->dof);
+    memset(img, 0, sizeof(*img));
+}
+
+int frostedBlur(NVGcontext* vg, const FrostedState* f, const FrostedImages* img, int src, float width, float height, float scale, float mx, float my)
+{
+    NVGblurParams params;
+    int ok = 1, i;
+    params.type = f->type;
+    params.radius = 12.0f * scale;  // 12 window units, in src pixels
+    params.passes = 0;
+    if (!f->on) {
+        // No panels: only the depth-of-field blur below is shown.
+    } else if (f->softEdges) {
+        // Full blur from `fade` inside each panel's edge, none at the edge itself. The amounts are in src pixels.
+        const float fade = 48.0f;
+        for (i = 0; i < 3 && ok; i++) {
+            const NVGrect r = frostedPanel(i, width, height);
+            const NVGpaint amount = nvgBoxGradient(vg, (r.x + fade * 0.5f) * scale, (r.y + fade * 0.5f) * scale, (r.w - fade) * scale, (r.h - fade) * scale, FROSTED_CORNER * scale,
+                                                   fade * scale, nvgRGBA(0, 0, 0, 255), nvgRGBA(0, 0, 0, 0));
+            ok = nvgBlurImageVariable(vg, src, img->edges[i], &params, amount);
+        }
+    } else {
+        ok = nvgBlurImage(vg, src, img->blurred, &params);
+    }
+    if (ok && f->depthOfField) {
+        // Sharp within 80 units of the mouse, the full radius from 400 on.
+        const NVGpaint amount = nvgRadialGradient(vg, mx * scale, my * scale, 80.0f * scale, 400.0f * scale, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255));
+        ok = nvgBlurImageVariable(vg, src, img->dof, &params, amount);
+    }
+    return ok;
+}
+
+void renderFrostedBackdrop(NVGcontext* vg, float width, float height, const FrostedImages* img, const FrostedState* f)
+{
+    if (!f->depthOfField || img->dof == 0) return;
+    nvgBeginPath(vg);
+    nvgRect(vg, 0, 0, width, height);
+    nvgFillPaint(vg, nvgBackdropPattern(vg, img->dof, 1.0f));
+    nvgFill(vg);
+}
+
+void renderFrostedPanels(NVGcontext* vg, float width, float height, const FrostedImages* img, const FrostedState* f)
+{
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    char interval[32], rate[48];
+    const char* lines[3];
+    int i;
+    if (f->interval > 0)
+        snprintf(interval, sizeof(interval), "refresh every %.3g s", f->interval);
+    else
+        snprintf(interval, sizeof(interval), "refresh every frame");
+    snprintf(rate, sizeof(rate), "%.1f blurs in the last second", f->blursPerSecond);
+    lines[0] = img != NULL ? names[f->type % 3] : "blur not supported";
+    lines[1] = interval;
+    lines[2] = rate;
+    for (i = 0; i < 3; i++) {
+        const NVGrect r = frostedPanel(i, width, height);
+        const float x = r.x, y = r.y;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, r.w, r.h, FROSTED_CORNER);
+        if (img != NULL) {
+            nvgFillPaint(vg, nvgBackdropPattern(vg, f->softEdges ? img->edges[i] : img->blurred, 1.0f));
+            nvgFill(vg);
+        }
+        nvgFillColor(vg, nvgRGBA(255, 255, 255, 64));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 140));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+        nvgFontFace(vg, "sans-bold");
+        nvgFontSize(vg, 20.0f);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        nvgFillColor(vg, nvgRGBA(20, 20, 30, 230));
+        nvgText(vg, x + 16, y + 14, lines[i], NULL);
+        if (i == 0) {
+            nvgFontFace(vg, "sans");
+            nvgFontSize(vg, 15.0f);
+            nvgText(vg, x + 16, y + 44, "B: filter   [ / ]: refresh interval", NULL);
+        } else if (i == 1) {
+            nvgFontFace(vg, "sans");
+            nvgFontSize(vg, 15.0f);
+            nvgText(vg, x + 16, y + 44, f->softEdges ? "E: soft edges (on)" : "E: soft edges (off)", NULL);
+            nvgText(vg, x + 16, y + 64, f->depthOfField ? "D: depth of field at the mouse (on)" : "D: depth of field at the mouse (off)", NULL);
+        }
+    }
 }
 
 void drawParagraph(NVGcontext* vg, float x, float y, float width, float height, float mx, float my)
@@ -1465,7 +1698,7 @@ void renderClassicDemo(NVGcontext* vg, float x, float y, float width, float heig
 void renderDemo(NVGcontext* vg, float mx, float my, float width, float height, float t, int blowup, DemoData* data)
 {
     // The classic demo uses the top 53% of the window; the Skia-style draw-call showcase fills the rest.
-    const float drawCallsHeight = floorf(height * 0.47f);
+    const float drawCallsHeight = demoGridHeight(height);
     renderClassicDemo(vg, 0, 0, width, height - drawCallsHeight, mx, my, t, blowup, data);
     renderDrawCallsDemo(vg, 0, height - drawCallsHeight, width, drawCallsHeight, t, data);
 }
@@ -2027,6 +2260,78 @@ static void demoImages(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
     nvgDrawRect(vg, dst, NVG_PAINT_STROKE);
 }
 
+// A pattern that shows `image` over r as if the image covered r: the image is scaled to fill r keeping its aspect
+// and centered, so images of different sizes (the photo and its half-size blurs) line up.
+static NVGpaint coverPattern(NVGcontext* vg, int image, NVGrect r, float alpha)
+{
+    int iw = 1, ih = 1;
+    float k, w, h;
+    nvgImageSize(vg, image, &iw, &ih);
+    k = r.w / (float)iw > r.h / (float)ih ? r.w / (float)iw : r.h / (float)ih;
+    w = iw * k;
+    h = ih * k;
+    return nvgImagePattern(vg, r.x + (r.w - w) * 0.5f, r.y + (r.h - h) * 0.5f, w, h, 0.0f, image, alpha);
+}
+
+static void demoBlur(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
+{
+    static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
+    // The photo across the cell, with a frosted panel over its middle third showing the Gaussian blur.
+    const NVGrect photo = rect(c.x + 10, c.y + 32, c.w - 20, 92);
+    const NVGrect panel = rect(photo.x + photo.w / 3, photo.y + 10, photo.w / 3, photo.h - 20);
+    const float sw = (photo.w - 2 * 6) / 3;
+    int i;
+    (void)t;
+    nvgBeginPath(vg);
+    nvgRect(vg, photo.x, photo.y, photo.w, photo.h);
+    nvgFillPaint(vg, coverPattern(vg, data->blurSource, photo, 1.0f));
+    nvgFill(vg);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, panel.x, panel.y, panel.w, panel.h, 6.0f);
+    nvgFillPaint(vg, coverPattern(vg, data->blurred[0], photo, 1.0f));
+    nvgFill(vg);
+    nvgFillColor(vg, nvgRGBA(255, 255, 255, 77));
+    nvgFill(vg);
+    nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 140));
+    nvgStrokeWidth(vg, 1.0f);
+    nvgStroke(vg);
+
+    // One swatch per filter, each showing the middle of its result.
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, 12.0f);
+    nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
+    for (i = 0; i < 3; i++) {
+        const NVGrect r = rect(photo.x + i * (sw + 6), photo.y + photo.h + 6, sw, 24);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, r.x, r.y, r.w, r.h, 4.0f);
+        nvgFillPaint(vg, coverPattern(vg, data->blurred[i], r, 1.0f));
+        nvgFill(vg);
+        nvgFillColor(vg, nvgRGBA(255, 255, 255, 220));
+        nvgText(vg, r.x + r.w / 2, r.y + r.h + 2, names[i], NULL);
+    }
+    if (!data->blurOk) {
+        nvgFillColor(vg, nvgRGBA(255, 120, 120, 255));
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+        nvgText(vg, panel.x + panel.w / 2, panel.y + panel.h / 2, "blur not supported", NULL);
+    }
+}
+
+static void demoFocusBlur(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
+{
+    // The photo blurred with an nvgRadialGradient amount: sharp around the focus spot, blurrier with distance.
+    const NVGrect photo = rect(c.x + 10, c.y + 32, c.w - 20, c.h - 56);
+    (void)t;
+    nvgBeginPath(vg);
+    nvgRect(vg, photo.x, photo.y, photo.w, photo.h);
+    nvgFillPaint(vg, coverPattern(vg, data->focusBlurred, photo, 1.0f));
+    nvgFill(vg);
+    nvgFontFace(vg, "sans");
+    nvgFontSize(vg, 12.0f);
+    nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
+    nvgFillColor(vg, data->focusOk ? nvgRGBA(255, 255, 255, 220) : nvgRGBA(255, 120, 120, 255));
+    nvgText(vg, photo.x + photo.w / 2, photo.y + photo.h + 6, data->focusOk ? "amount: radialGradient around the focus" : "blur not supported", NULL);
+}
+
 static void demoNinePatch(NVGcontext* vg, NVGrect c, float t, const DemoData* data)
 {
     const float w = 60 + (c.w - 80) * (0.5f + 0.5f * sinf(t * 0.8f));
@@ -2093,20 +2398,19 @@ typedef void (*DrawCallsDemoFn)(NVGcontext* vg, NVGrect c, float t, const DemoDa
 
 void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float height, float t, DemoData* data)
 {
-    enum { cols = 8, rows = 3, count = 22 };
+    enum { count = DEMO_TILE_COUNT };
     // Each cell's content is authored in a fixed design space and scaled to fit the cell.
     const float designW = 240.0f, designH = 175.0f;
-    const float pad = 10.0f, top = 10.0f;
-    const float cw = (width - pad * (cols + 1)) / cols;
-    const float ch = (height - top - pad * rows) / rows;
+    float r[4], cw, ch;
     static const char* titles[count] = {
         "drawRect / drawRoundRect", "drawDRRect", "drawCircle / drawOval", "drawArc", "drawLine", "drawArrow", "strokeDashArray", "markerStart / Mid / End",
         "ellipticalArcTo / Arc", "drawRoundRect(rx, ry)", "drawPoints / drawPoint", "drawPolygon", "drawPaint / drawColor", "drawImage / drawImageRect", "drawImageNine",
         "drawVertices", "clear", "drawGrid", "textOuterShadow / Inner", "textOnPath", "textFill(Paint): gradient text", "strokeOuterShadow / Inner / Outline",
+        "blurImage: Gaussian / Kawase / Box", "blurImage(amount): depth of field",
     };
     static const DrawCallsDemoFn draws[count] = {
         demoRects, demoDRRect, demoCircles, demoArcs, demoLines, demoArrows, demoDashes, demoMarkers, demoEllipticalArcs, demoEllipticalCorners, demoPoints, demoPolygon,
-        demoPaintAndColor, demoImages, demoNinePatch, demoVertices, demoClear, demoGrid, demoTextOuterShadow, demoTextOnPath, demoTextFill, demoStrokeEffects,
+        demoPaintAndColor, demoImages, demoNinePatch, demoVertices, demoClear, demoGrid, demoTextOuterShadow, demoTextOnPath, demoTextFill, demoStrokeEffects, demoBlur, demoFocusBlur,
     };
     float s;
     int i;
@@ -2118,11 +2422,15 @@ void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float he
     nvgStrokeWidth(vg, 1.0f);
     nvgDrawLine(vg, x, y + 0.5f, x + width, y + 0.5f);
 
-    if (cw <= 0.0f || ch <= 0.0f) return;
+    if (!demoGridCellRect(0, x, y, width, height, r)) return;
+    cw = r[2];
+    ch = r[3];
     s = cw / designW < ch / designH ? cw / designW : ch / designH;
 
     for (i = 0; i < count; i++) {
-        const NVGrect c = rect(x + pad + (i % cols) * (cw + pad), y + top + (i / cols) * (ch + pad), cw, ch);
+        NVGrect c;
+        demoGridCellRect(i, x, y, width, height, r);
+        c = rect(r[0], r[1], cw, ch);
         nvgSave(vg);
         drawCallsCell(vg, c, titles[i], NULL);
         // Center the scaled design-space box in the cell.

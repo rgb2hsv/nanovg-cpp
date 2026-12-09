@@ -39,6 +39,11 @@ void nvgwin_swap_interval(int interval);
 typedef void (*NvgwinKeyFn)(NvgWindow* win, int key, int scancode, int action, int mods, void* user);
 void nvgwin_set_key_callback(NvgWindow* win, NvgwinKeyFn fn, void* user);
 
+// button: NVG_MOUSE_BUTTON_LEFT etc. (GLFW numbering); action: NVG_PRESS or NVG_RELEASE. Read the position with
+// nvgwin_get_cursor_pos.
+typedef void (*NvgwinMouseButtonFn)(NvgWindow* win, int button, int action, int mods, void* user);
+void nvgwin_set_mouse_button_callback(NvgWindow* win, NvgwinMouseButtonFn fn, void* user);
+
 #ifdef __cplusplus
 }
 #endif

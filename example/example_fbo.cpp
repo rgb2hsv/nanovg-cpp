@@ -36,7 +36,13 @@
 #define NANOVG_GL3_IMPLEMENTATION
 #include "nanovg_gl.hpp"
 #include "nanovg_gl_utils.hpp"
+#include "demo.hpp"
 #include "perf.hpp"
+#include "demo_layout.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 
 void renderPattern(nvg::Context& vg, GlUtilsFramebuffer* fb, float t, float pxRatio)
 {
@@ -78,20 +84,83 @@ void renderPattern(nvg::Context& vg, GlUtilsFramebuffer* fb, float t, float pxRa
     nvgluBindFramebuffer(NULL);
 }
 
-int loadFonts(nvg::Context& vg)
+// Frosted glass: the scene is drawn into `backdrop` and blurred into `images` only on refresh frames; every frame
+// draws the live scene and fills the panels with the kept blurs. How often to refresh is the application's call.
+struct Frosted {
+    GlUtilsFramebuffer* backdrop = nullptr;  // window-sized render of the scene
+    FrostedImages images;                    // blurs of backdrop, kept between refreshes (demo.hpp)
+    int width = 0, height = 0;               // framebuffer size both were made for
+    FrostedState state;                      // filter, refresh interval and rate (demo.hpp)
+};
+
+static Frosted frosted;
+static int screenshot = 0;
+static int blowup = 0;
+static bool overlay[DEMO_OVERLAY_COUNT] = {};  // the FBO overlay's parts (demo_layout.h), toggled by clicking their draw call's grid cell
+
+// What the panels sit on: the demo plus the FBO pattern stripes and rounded rect.
+static void drawScene(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, float my, float winWidth, float winHeight, float t, DemoData& data)
 {
-    int font;
-    font = vg.createFont("sans", "../example/Roboto-Regular.ttf");
-    if (font == -1) {
-        printf("Could not add font regular.\n");
-        return -1;
+    renderDemo(vg, mx, my, winWidth, winHeight, t, blowup, data);
+    if (fb == NULL) return;
+    nvg::Paint img = vg.imagePattern(0, 0, 100, 100, 0, fb->image, 1.0f);
+    vg.save();
+    for (int i = 0; overlay[DEMO_OVERLAY_BARS] && i < 20; i++) {
+        vg.beginPath();
+        vg.rect(static_cast<float>(10 + i * 30), 10.f, 10.f, winHeight - 20);
+        vg.fillColor(nvg::hsla(i / 19.0f, 0.5f, 0.5f, 128));
+        vg.fill();
     }
-    font = vg.createFont("sans-bold", "../example/Roboto-Bold.ttf");
-    if (font == -1) {
-        printf("Could not add font bold.\n");
-        return -1;
+    if (!overlay[DEMO_OVERLAY_SQUARE]) {
+        vg.restore();
+        return;
     }
-    return 0;
+    vg.beginPath();
+    vg.roundedRect(140.f + sinf(t * 1.3f) * 100.f, 140.f + cosf(t * 1.71244f) * 100.f, 250.f, 250.f, 20.f);
+    vg.fillPaint(img);
+    vg.fill();
+    vg.strokeColor(nvg::rgba(220, 160, 0, 255));
+    vg.strokeWidth(3.0f);
+    vg.stroke();
+    vg.restore();
+}
+
+static void freeFrosted(nvg::Context& vg)
+{
+    if (frosted.backdrop != nullptr) nvgluDeleteFramebuffer(frosted.backdrop);
+    frostedDeleteImages(vg, frosted.images);
+    frosted.backdrop = nullptr;
+    frosted.width = frosted.height = 0;
+}
+
+// Re-renders the backdrop and re-blurs it when a refresh is due. Returns false if blurring is not available.
+static bool refreshFrosted(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, float my, int winWidth, int winHeight, int fbWidth, int fbHeight, float pxRatio, double t, DemoData& data)
+{
+    if (frosted.width != fbWidth || frosted.height != fbHeight) {
+        freeFrosted(vg);
+        frosted.backdrop = nvgluCreateFramebuffer(vg, fbWidth, fbHeight, static_cast<int>(nvg::ImageFlags::Premultiplied));
+        // The backdrop's texels are bottom-up (a GL render target); the blur keeps their order, hence Flipy.
+        frostedCreateImages(vg, frosted.images, fbWidth, fbHeight, static_cast<int>(nvg::ImageFlags::Flipy | nvg::ImageFlags::Premultiplied));
+        frosted.width = fbWidth;
+        frosted.height = fbHeight;
+        frosted.state.force = true;
+    }
+    if (frosted.backdrop == nullptr || frosted.images.blurred == 0) return false;
+    if (!frostedRefreshDue(frosted.state, t)) return true;
+
+    nvgluBindFramebuffer(frosted.backdrop);
+    glViewport(0, 0, fbWidth, fbHeight);
+    glClearColor(0.3f, 0.3f, 0.32f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    vg.beginFrame(static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio);
+    drawScene(vg, fb, mx, my, static_cast<float>(winWidth), static_cast<float>(winHeight), static_cast<float>(t), data);
+    vg.endFrame();
+    nvgluBindFramebuffer(NULL);
+
+    // The backdrop is a GL render target, flagged Flipy, so amounts made in window coordinates land right.
+    if (!frostedBlur(vg, frosted.state, frosted.images, frosted.backdrop->image, static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio, mx, my)) return false;
+    frostedRefreshed(frosted.state, t);
+    return true;
 }
 
 void errorcb(int error, const char* desc)
@@ -105,9 +174,42 @@ static void key(NvgWindow* window, int key, int scancode, int action, int mods, 
     UNUSED(scancode);
     UNUSED(mods);
     if (key == NVG_KEY_ESCAPE && action == NVG_PRESS) nvgwin_set_should_close(window, 1);
+    if (action != NVG_PRESS) return;
+    if (key == NVG_KEY_S) screenshot = 1;
+    if (key == NVG_KEY_SPACE) blowup = !blowup;
+    frostedKey(frosted.state, key);
 }
 
-int main()
+// A left click on the demo's "drawLine" cell shows or hides the rainbow bars, on "drawGrid" the orange square; on
+// "blurImage", the frosted-glass panels; on "blurImage(amount)", depth of field.
+static void mouseButton(NvgWindow* window, int button, int action, int mods, void* user)
+{
+    UNUSED(user);
+    UNUSED(mods);
+    if (button != NVG_MOUSE_BUTTON_LEFT || action != NVG_PRESS) return;
+    double mx, my;
+    int w, h;
+    nvgwin_get_cursor_pos(window, &mx, &my);
+    nvgwin_get_window_size(window, &w, &h);
+    const int toggle = demoOverlayForTile(demoTileAt(static_cast<float>(mx), static_cast<float>(my), static_cast<float>(w), static_cast<float>(h)));
+    if (toggle >= 0) {
+        overlay[toggle] = !overlay[toggle];
+        frosted.state.force = true;  // the blurred backdrop shows the overlay too
+        return;
+    }
+    frostedClick(frosted.state, static_cast<float>(mx), static_cast<float>(my), static_cast<float>(w), static_cast<float>(h));
+}
+
+// Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
+// The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawLine" and "drawGrid" cells of the
+// demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
+// for the panels, and the "blurImage(amount)" cell (or press D) for depth of field; E fades the panels' edges.
+//   --frosted          start with frosted glass on
+//   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
+//   --edges            start with the panels on, their blur fading in from their edges
+//   --dof              start with depth of field at the mouse on
+//   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
+int main(int argc, char** argv)
 {
     NvgWindow* window;
     std::unique_ptr<nvg::Context> vgOwner;
@@ -118,6 +220,26 @@ int main()
     int winWidth, winHeight;
     int fbWidth, fbHeight;
     float pxRatio;
+    DemoData data;
+    double dumpAt = -1;
+    bool success = true;
+
+    for (int a = 1; a < argc; a++) {
+        if (!strcmp(argv[a], "--frosted")) {
+            frosted.state.on = true;
+        } else if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
+            frosted.state.interval = std::max(0.0, atof(argv[++a]));
+        } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
+            dumpAt = atof(argv[++a]);
+        } else if (!strcmp(argv[a], "--edges")) {
+            frosted.state.on = frosted.state.softEdges = true;
+        } else if (!strcmp(argv[a], "--dof")) {
+            frosted.state.depthOfField = true;
+        } else {
+            printf("Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]\n");
+            return -1;
+        }
+    }
 
     if (nvgwin_init() != 0) {
         printf("Failed to init window system.");
@@ -134,13 +256,14 @@ int main()
 #else
     const int msaa = 0;
 #endif
-    window = nvgwin_create(1000, 600, "NanoVG", NVGWIN_PROFILE_GL3, msaa, 1);
+    window = nvgwin_create(1200, 800, "NanoVG", NVGWIN_PROFILE_GL3, msaa, 1);
     if (!window) {
         nvgwin_shutdown();
         return -1;
     }
 
     nvgwin_set_key_callback(window, key, nullptr);
+    nvgwin_set_mouse_button_callback(window, mouseButton, nullptr);
 
     nvgwin_make_current(window);
 #ifdef NANOVG_GLEW
@@ -177,10 +300,7 @@ int main()
         return -1;
     }
 
-    if (loadFonts(vg) == -1) {
-        printf("Could not load fonts\n");
-        return -1;
-    }
+    if (loadDemoData(vg, data) == -1) return -1;
 
     nvgwin_swap_interval(0);
 
@@ -207,6 +327,9 @@ int main()
         pxRatio = (float)fbWidth / (float)winWidth;
 
         renderPattern(vg, fb, static_cast<float>(t), pxRatio);
+        const bool frostedOn = frostedActive(frosted.state);
+        const bool blurOk = frostedOn && refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, data);
+        frostedTick(frosted.state, t);
 
         // Update and render
         glViewport(0, 0, fbWidth, fbHeight);
@@ -214,30 +337,9 @@ int main()
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
         vg.beginFrame(static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio);
-
-        // Use the FBO as image pattern.
-        if (fb != NULL) {
-            nvg::Paint img = vg.imagePattern(0, 0, 100, 100, 0, fb->image, 1.0f);
-            vg.save();
-
-            for (i = 0; i < 20; i++) {
-                vg.beginPath();
-                vg.rect(static_cast<float>(10 + i * 30), 10.f, 10.f, static_cast<float>(winHeight - 20));
-                vg.fillColor(nvg::hsla(i / 19.0f, 0.5f, 0.5f, 255));
-                vg.fill();
-            }
-
-            vg.beginPath();
-            const float animT = static_cast<float>(t);
-            vg.roundedRect(140.f + sinf(animT * 1.3f) * 100.f, 140.f + cosf(animT * 1.71244f) * 100.f, 250.f, 250.f, 20.f);
-            vg.fillPaint(img);
-            vg.fill();
-            vg.strokeColor(nvg::rgba(220, 160, 0, 255));
-            vg.strokeWidth(3.0f);
-            vg.stroke();
-
-            vg.restore();
-        }
+        drawScene(vg, fb, (float)mx, (float)my, static_cast<float>(winWidth), static_cast<float>(winHeight), static_cast<float>(t), data);
+        if (blurOk) renderFrostedBackdrop(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), frosted.images, frosted.state);
+        if (frosted.state.on) renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? &frosted.images : nullptr, frosted.state);
 
         renderGraph(vg, 5, 5, fps);
         renderGraph(vg, 5 + 200 + 5, 5, cpuGraph);
@@ -255,10 +357,22 @@ int main()
         n = stopGPUTimer(&gpuTimer, gpuTimes.data(), (int)gpuTimes.size());
         for (i = 0; i < n; i++) updateGraph(gpuGraph, gpuTimes[i]);
 
+        if (dumpAt >= 0 && t >= dumpAt) {
+            printf("blur type %d, %.1f blurs in the last second\n", blurOk ? frosted.state.type : -1, frosted.state.blursPerSecond);
+            screenshot = 1;
+            nvgwin_set_should_close(window, 1);
+        }
+        if (screenshot) {
+            screenshot = 0;
+            success &= saveScreenShot(fbWidth, fbHeight, 0, "dump.png");
+        }
+
         nvgwin_swap_buffers(window);
         nvgwin_poll_events();
     }
 
+    freeFrosted(vg);
+    freeDemoData(vg, data);
     nvgluDeleteFramebuffer(fb);
 
     nvg::deleteGL(vgOwner);
@@ -269,5 +383,5 @@ int main()
 
     nvgwin_destroy(window);
     nvgwin_shutdown();
-    return 0;
+    return success ? 0 : 1;
 }

@@ -62,7 +62,7 @@ list(APPEND HDRS
 )
 
 install(FILES ${HDRS} DESTINATION include/${PROJECT_NAME}/)
-install(FILES "${NVG_SRC_DIR}/shaders/nanovg_vk_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_frag.spv.inc" DESTINATION include/${PROJECT_NAME}/shaders/)
+install(FILES "${NVG_SRC_DIR}/shaders/nanovg_vk_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_frag.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_blur_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_blur_frag.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_blur_combine_frag.spv.inc" DESTINATION include/${PROJECT_NAME}/shaders/)
 
 add_library(${PROJECT_NAME} ${SRCS})
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
@@ -205,13 +205,13 @@ else()
 endif()
 set(EXAMPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/example")
 set(EXAMPLE_STABLE_DIR "${EXAMPLE_DIR}/stable")
-set(COMMON_CXX_FILES "example/demo.cpp" "example/perf.cpp")
+set(COMMON_CXX_FILES "example/demo.cpp" "example/perf.cpp" "example/blur_selftest.c" "example/blur_selftest_vg.cpp")
 if(NANOVG_USE_SDL3)
 	list(APPEND COMMON_CXX_FILES "example/nvg_window_sdl3.cpp")
 else()
 	list(APPEND COMMON_CXX_FILES "example/nvg_window_glfw.cpp")
 endif()
-set(COMMON_STABLE_FILES "example/stable/demo.c" "example/stable/perf.c")
+set(COMMON_STABLE_FILES "example/stable/demo.c" "example/stable/perf.c" "example/blur_selftest.c" "example/stable/blur_selftest_vg.c")
 
 set(TARGETS ${PROJECT_NAME})
 set(NANOVG_EXAMPLE_PROJECTS gl2 gl3 fbo)
@@ -311,6 +311,9 @@ if(NANOVG_BUILD_VULKAN)
 		add_custom_target(nanovg_vk_shaders
 			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_vert.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk.vert"
 			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_frag.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk.frag"
+			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_blur_vert.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk_blur.vert"
+			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_blur_frag.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk_blur.frag"
+			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_blur_combine_frag.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk_blur_combine.frag"
 			DEPENDS glslang-standalone
 			COMMENT "Compiling NanoVG Vulkan shaders to SPIR-V with external/glslang"
 			VERBATIM)
@@ -326,3 +329,20 @@ install(TARGETS ${TARGETS}
         INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
+
+option(NANOVG_BUILD_TESTS "Build the CPU unit tests (run with ctest)" ON)
+if(NANOVG_BUILD_TESTS)
+	enable_testing()
+	add_executable(test_blur_plan tests/test_blur_plan.cpp)
+	target_compile_features(test_blur_plan PRIVATE cxx_std_20)
+	target_include_directories(test_blur_plan PRIVATE ${NVG_SRC_DIR})
+	add_test(NAME blur_plan COMMAND test_blur_plan)
+	add_executable(test_blur_api tests/test_blur_api.cpp)
+	target_compile_features(test_blur_api PRIVATE cxx_std_20)
+	target_link_libraries(test_blur_api ${PROJECT_NAME})
+	add_test(NAME blur_api COMMAND test_blur_api)
+	add_executable(test_demo_layout tests/test_demo_layout.cpp)
+	target_compile_features(test_demo_layout PRIVATE cxx_std_20)
+	target_include_directories(test_demo_layout PRIVATE example)
+	add_test(NAME demo_layout COMMAND test_demo_layout)
+endif()

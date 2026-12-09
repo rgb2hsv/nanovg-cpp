@@ -32,6 +32,7 @@
 #define NANOVG_GL3_IMPLEMENTATION
 #include "nanovg_gl.h"
 #include "demo.h"
+#include "blur_selftest_vg.h"
 #include "perf.h"
 
 void errorcb(int error, const char* desc)
@@ -62,7 +63,70 @@ static int parseTestCount(const char* s, int* out)
     return 1;
 }
 
-// Usage: example_stable_gl3 [--test N]  (same capture/compare mode as the C++ example_gl3)
+// --blur-test: blurs known sources, checks that nvgBlurImage leaves the GL state alone, draws the results, reads
+// the framebuffer back and measures the blur (see ../blur_selftest.h). Returns the process exit code.
+static int runBlurSelfTest(NVGcontext* vg, GLFWwindow* window)
+{
+    GLint before[13], after[13];
+    NVGblurSelfTest t;
+    int winWidth, winHeight, fbWidth, fbHeight, ok, i;
+    unsigned char* pixels;
+    char msg[256];
+    float pxRatio;
+    glfwGetWindowSize(window, &winWidth, &winHeight);
+    glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
+    pxRatio = (float)fbWidth / (float)winWidth;
+
+    // Distinctive app state that the blur must preserve.
+    glViewport(3, 5, fbWidth - 7, fbHeight - 9);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, fbWidth, fbHeight);
+#define QUERY_STATE(s)                                      \
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s[0]);           \
+    glGetIntegerv(GL_CURRENT_PROGRAM, &s[1]);               \
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &s[2]);                \
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &s[3]);            \
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &s[4]);          \
+    glGetIntegerv(GL_VIEWPORT, &s[5]);                      \
+    s[9] = glIsEnabled(GL_BLEND);                           \
+    s[10] = glIsEnabled(GL_SCISSOR_TEST);                   \
+    s[11] = glIsEnabled(GL_STENCIL_TEST);                   \
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &s[12]);
+    QUERY_STATE(before)
+    ok = nvgBlurSelfTestCreate(vg, &t);
+    QUERY_STATE(after)
+#undef QUERY_STATE
+    for (i = 0; i < 13; i++) {
+        if (before[i] != after[i]) {
+            printf("blur self-test: nvgBlurImage changed the GL state (entry %d)\n", i);
+            ok = 0;
+            break;
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+
+    glViewport(0, 0, fbWidth, fbHeight);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
+    nvgBlurSelfTestDraw(vg, &t, pxRatio);
+    nvgEndFrame(vg);
+    pixels = (unsigned char*)malloc((size_t)fbWidth * fbHeight * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, fbWidth, fbHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    nvgBlurSelfTestFree(vg, &t);
+
+    if (ok && blurSelfTestVerify(pixels, fbWidth, fbHeight, 0, msg, sizeof(msg))) {
+        printf("blur self-test: PASS (%s)\n", msg);
+        free(pixels);
+        return 0;
+    }
+    if (ok) printf("blur self-test: FAIL: %s\n", msg);
+    free(pixels);
+    return 1;
+}
+
+// Usage: example_stable_gl3 [--test N] [--blur-test]  (same capture/compare mode as the C++ example_gl3)
 int main(int argc, char** argv)
 {
     GLFWwindow* window;
@@ -71,12 +135,14 @@ int main(int argc, char** argv)
     GPUtimer gpuTimer;
     PerfGraph fps, cpuGraph, gpuGraph;
     double prevt = 0, cpuTime = 0;
-    int testCount = 0, testRemaining, testRequested = 0, success = 1, i;
+    int testCount = 0, testRemaining, testRequested = 0, blurTest = 0, success = 1, i;
     long long frameCounter = 0;
     const int sampleRate = 5;
 
     for (i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--test")) {
+        if (!strcmp(argv[i], "--blur-test")) {
+            blurTest = 1;
+        } else if (!strcmp(argv[i], "--test")) {
             if (i + 1 >= argc || !parseTestCount(argv[i + 1], &testCount)) {
                 printf("Invalid --test N value.\n");
                 return -1;
@@ -142,6 +208,13 @@ int main(int argc, char** argv)
     if (vg == NULL) {
         printf("Could not init nanovg.\n");
         return -1;
+    }
+
+    if (blurTest) {
+        const int code = runBlurSelfTest(vg, window);
+        nvgDeleteGL3(vg);
+        glfwTerminate();
+        return code;
     }
 
     if (loadDemoData(vg, &data) == -1) return -1;
