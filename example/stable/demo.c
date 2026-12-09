@@ -1,4 +1,5 @@
 #include "demo.h"
+#include "../demo_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1074,7 +1075,10 @@ void frostedTick(FrostedState* f, double t)
 
 int frostedKey(FrostedState* f, int key)
 {
-    if (key == 66) {  // GLFW_KEY_B (GLFW key codes are ASCII for these)
+    if (key == 70) {  // GLFW_KEY_F (GLFW key codes are ASCII for these)
+        f->on = !f->on;
+        f->force = 1;
+    } else if (key == 66) {  // GLFW_KEY_B
         f->type = (f->type + 1) % 3;
         f->force = 1;
     } else if (key == 91) {  // GLFW_KEY_LEFT_BRACKET
@@ -1090,6 +1094,22 @@ int frostedKey(FrostedState* f, int key)
     } else {
         return 0;
     }
+    return 1;
+}
+
+int frostedClick(FrostedState* f, float mx, float my, float width, float height)
+{
+    const int tile = demoTileAt(mx, my, width, height);
+    if (tile == DEMO_TILE_BLUR) {
+        f->on = !f->on;
+    } else if (tile == DEMO_TILE_FOCUS_BLUR) {
+        const int off = f->on && f->softEdges && f->depthOfField;
+        f->on = 1;
+        f->softEdges = f->depthOfField = !off;
+    } else {
+        return 0;
+    }
+    f->force = 1;
     return 1;
 }
 
@@ -1673,7 +1693,7 @@ void renderClassicDemo(NVGcontext* vg, float x, float y, float width, float heig
 void renderDemo(NVGcontext* vg, float mx, float my, float width, float height, float t, int blowup, DemoData* data)
 {
     // The classic demo uses the top 53% of the window; the Skia-style draw-call showcase fills the rest.
-    const float drawCallsHeight = floorf(height * 0.47f);
+    const float drawCallsHeight = demoGridHeight(height);
     renderClassicDemo(vg, 0, 0, width, height - drawCallsHeight, mx, my, t, blowup, data);
     renderDrawCallsDemo(vg, 0, height - drawCallsHeight, width, drawCallsHeight, t, data);
 }
@@ -2373,12 +2393,10 @@ typedef void (*DrawCallsDemoFn)(NVGcontext* vg, NVGrect c, float t, const DemoDa
 
 void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float height, float t, DemoData* data)
 {
-    enum { cols = 8, rows = 3, count = 24 };
+    enum { count = DEMO_TILE_COUNT };
     // Each cell's content is authored in a fixed design space and scaled to fit the cell.
     const float designW = 240.0f, designH = 175.0f;
-    const float pad = 10.0f, top = 10.0f;
-    const float cw = (width - pad * (cols + 1)) / cols;
-    const float ch = (height - top - pad * rows) / rows;
+    float r[4], cw, ch;
     static const char* titles[count] = {
         "drawRect / drawRoundRect", "drawDRRect", "drawCircle / drawOval", "drawArc", "drawLine", "drawArrow", "strokeDashArray", "markerStart / Mid / End",
         "ellipticalArcTo / Arc", "drawRoundRect(rx, ry)", "drawPoints / drawPoint", "drawPolygon", "drawPaint / drawColor", "drawImage / drawImageRect", "drawImageNine",
@@ -2399,11 +2417,15 @@ void renderDrawCallsDemo(NVGcontext* vg, float x, float y, float width, float he
     nvgStrokeWidth(vg, 1.0f);
     nvgDrawLine(vg, x, y + 0.5f, x + width, y + 0.5f);
 
-    if (cw <= 0.0f || ch <= 0.0f) return;
+    if (!demoGridCellRect(0, x, y, width, height, r)) return;
+    cw = r[2];
+    ch = r[3];
     s = cw / designW < ch / designH ? cw / designW : ch / designH;
 
     for (i = 0; i < count; i++) {
-        const NVGrect c = rect(x + pad + (i % cols) * (cw + pad), y + top + (i / cols) * (ch + pad), cw, ch);
+        NVGrect c;
+        demoGridCellRect(i, x, y, width, height, r);
+        c = rect(r[0], r[1], cw, ch);
         nvgSave(vg);
         drawCallsCell(vg, c, titles[i], NULL);
         // Center the scaled design-space box in the cell.

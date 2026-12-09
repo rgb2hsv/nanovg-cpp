@@ -1,5 +1,6 @@
 #include "demo.hpp"
 #include "nvg_input.hpp"
+#include "demo_layout.h"
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -1061,7 +1062,10 @@ void frostedTick(FrostedState& f, double t)
 
 bool frostedKey(FrostedState& f, int key)
 {
-    if (key == NVG_KEY_B) {
+    if (key == NVG_KEY_F) {
+        f.on = !f.on;
+        f.force = true;
+    } else if (key == NVG_KEY_B) {
         f.type = (f.type + 1) % 3;
         f.force = true;
     } else if (key == NVG_KEY_LEFT_BRACKET) {
@@ -1077,6 +1081,22 @@ bool frostedKey(FrostedState& f, int key)
     } else {
         return false;
     }
+    return true;
+}
+
+bool frostedClick(FrostedState& f, float mx, float my, float width, float height)
+{
+    const int tile = demoTileAt(mx, my, width, height);
+    if (tile == DEMO_TILE_BLUR) {
+        f.on = !f.on;
+    } else if (tile == DEMO_TILE_FOCUS_BLUR) {
+        const bool off = f.on && f.softEdges && f.depthOfField;
+        f.on = true;
+        f.softEdges = f.depthOfField = !off;
+    } else {
+        return false;
+    }
+    f.force = true;
     return true;
 }
 
@@ -1589,7 +1609,7 @@ void renderClassicDemo(nvg::Context& vg, float x, float y, float width, float he
 void renderDemo(nvg::Context& vg, float mx, float my, float width, float height, float t, int blowup, DemoData& data)
 {
     // The classic demo uses the top 53% of the window; the Skia-style draw-call showcase fills the rest.
-    const float drawCallsHeight = std::floor(height * 0.47f);
+    const float drawCallsHeight = demoGridHeight(height);
     renderClassicDemo(vg, 0, 0, width, height - drawCallsHeight, mx, my, t, blowup, data);
     renderDrawCallsDemo(vg, 0, height - drawCallsHeight, width, drawCallsHeight, t, data);
 }
@@ -2240,13 +2260,11 @@ void renderDrawCallsDemo(nvg::Context& vg, float x, float y, float width, float 
     vg.strokeWidth(1.0f);
     vg.drawLine(x, y + 0.5f, x + width, y + 0.5f);
 
-    constexpr int cols = 8, rows = 3;
     // Each cell's content is authored in a fixed design space and scaled to fit the cell.
     constexpr float designW = 240.0f, designH = 175.0f;
-    const float pad = 10.0f, top = 10.0f;
-    const float cw = (width - pad * (cols + 1)) / cols;
-    const float ch = (height - top - pad * rows) / rows;
-    if (cw <= 0.0f || ch <= 0.0f) return;
+    float r[4];
+    if (!demoGridCellRect(0, x, y, width, height, r)) return;
+    const float cw = r[2], ch = r[3];
     const float s = std::min(cw / designW, ch / designH);
 
     struct Entry {
@@ -2280,9 +2298,10 @@ void renderDrawCallsDemo(nvg::Context& vg, float x, float y, float width, float 
         {"blurImage(amount): depth of field", demoFocusBlur},
     };
 
-    static_assert(std::size(entries) <= cols * rows);
+    static_assert(std::size(entries) == DEMO_TILE_COUNT);
     for (int i = 0; i < static_cast<int>(std::size(entries)); i++) {
-        const nvg::Rect c{x + pad + (i % cols) * (cw + pad), y + top + (i / cols) * (ch + pad), cw, ch};
+        demoGridCellRect(i, x, y, width, height, r);
+        const nvg::Rect c{r[0], r[1], cw, ch};
         vg.save();
         drawCallsCell(vg, c, entries[i].title);
         // Center the scaled design-space box in the cell.

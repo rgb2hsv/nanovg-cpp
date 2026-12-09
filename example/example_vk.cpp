@@ -17,11 +17,13 @@
 //
 // NanoVG++ demo rendered with the Vulkan backend (nanovg_vk.hpp).
 //
-// Usage: example_vk [--test N] [--blur-test] [--frosted [--blur-interval S] [--edges] [--dof]] [--dump S]
+// Usage: example_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
 //   --test N  Render a fixed animation and capture N screenshots (screenshotNNN.png in the working directory),
 //             comparing each against an existing file of the same name. Exit code is non-zero on mismatch.
 //
-// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha.
+// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha; with frosted glass: F, B, [ / ],
+// E and D as in example_fbo. A left click on the demo's "blurImage" cell turns frosted glass on or off, and on its
+// "blurImage(amount)" cell soft edges and depth of field (--edges and --dof also turn frosted glass on).
 // Set VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation to run under the validation layer.
 //
 
@@ -338,7 +340,7 @@ bool createRenderPass(App& app)
     return vkOk(vkCreateRenderPass(app.device, &rpci, nullptr, &app.renderPass), "vkCreateRenderPass");
 }
 
-// Frosted glass (--frosted, key F): on refresh frames the demo is rendered into `color` and blurred into `images`;
+// Frosted glass (--frosted, key F, or a click on the "blurImage" cell): on refresh frames the demo is rendered into `color` and blurred into `images`;
 // every frame draws the live demo plus panels filled with the kept blur.
 struct FrostedVk {
     VkRenderPass pass = VK_NULL_HANDLE;  // compatible with app.renderPass; color ends in SHADER_READ_ONLY_OPTIMAL
@@ -735,8 +737,7 @@ void errorcb(int error, const char* desc)
 int blowup = 0;
 int screenshot = 0;
 int premult = 0;
-bool frostedMode = false;  // --frosted, toggled with F
-FrostedVk frosted;
+FrostedVk frosted;  // frosted.state.on: --frosted, F, or a click on the "blurImage" cell
 
 static void key(NvgWindow* window, int key, int scancode, int action, int mods, void* user)
 {
@@ -747,11 +748,19 @@ static void key(NvgWindow* window, int key, int scancode, int action, int mods, 
     if (key == NVG_KEY_SPACE && action == NVG_PRESS) blowup = !blowup;
     if (key == NVG_KEY_S && action == NVG_PRESS) screenshot = 1;
     if (key == NVG_KEY_P && action == NVG_PRESS) premult = !premult;
-    if (key == NVG_KEY_F && action == NVG_PRESS) {
-        frostedMode = !frostedMode;
-        frosted.state.force = true;
-    }
     if (action == NVG_PRESS) frostedKey(frosted.state, key);
+}
+
+static void mouseButton(NvgWindow* window, int button, int action, int mods, void* user)
+{
+    UNUSED(user);
+    UNUSED(mods);
+    if (button != NVG_MOUSE_BUTTON_LEFT || action != NVG_PRESS) return;
+    double mx, my;
+    int w, h;
+    nvgwin_get_cursor_pos(window, &mx, &my);
+    nvgwin_get_window_size(window, &w, &h);
+    frostedClick(frosted.state, static_cast<float>(mx), static_cast<float>(my), static_cast<float>(w), static_cast<float>(h));
 }
 
 static bool parseTestCount(const char* s, int* out)
@@ -777,13 +786,13 @@ int main(int argc, char** argv)
         if (!strcmp(argv[i], "--blur-test")) {
             blurTest = true;
         } else if (!strcmp(argv[i], "--frosted")) {
-            frostedMode = true;
+            frosted.state.on = true;
         } else if (!strcmp(argv[i], "--blur-interval") && i + 1 < argc) {
             frosted.state.interval = std::max(0.0, atof(argv[++i]));
         } else if (!strcmp(argv[i], "--edges")) {
-            frosted.state.softEdges = true;
+            frosted.state.on = frosted.state.softEdges = true;
         } else if (!strcmp(argv[i], "--dof")) {
-            frosted.state.depthOfField = true;
+            frosted.state.on = frosted.state.depthOfField = true;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {
@@ -819,6 +828,7 @@ int main(int argc, char** argv)
         return -1;
     }
     nvgwin_set_key_callback(window, key, nullptr);
+    nvgwin_set_mouse_button_callback(window, mouseButton, nullptr);
 
     App app;
     int fbWidth = 0, fbHeight = 0;
@@ -941,7 +951,7 @@ int main(int argc, char** argv)
         clears[1].depthStencil = {1.0f, 0};
         // Frosted glass: on refresh frames, render the demo offscreen and blur it, outside the main pass. NanoVG
         // records both into cmd, so beginFrameVk comes first.
-        const bool frostedOn = frostedMode && !testRequested && !blurTest;
+        const bool frostedOn = frosted.state.on && !testRequested && !blurTest;
         if (frostedOn) {
             if (frosted.width != app.extent.width || frosted.height != app.extent.height) {
                 vkDeviceWaitIdle(app.device);

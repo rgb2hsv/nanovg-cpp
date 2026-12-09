@@ -17,6 +17,8 @@ struct NvgWindow {
     bool hasGLContext;
     NvgwinKeyFn key_cb;
     void* key_user;
+    NvgwinMouseButtonFn button_cb;
+    void* button_user;
 };
 
 static NvgwinErrorFn g_error_fn = nullptr;
@@ -30,6 +32,12 @@ static void glfw_key_cb(GLFWwindow* w, int key, int scancode, int action, int mo
 {
     NvgWindow* nw = static_cast<NvgWindow*>(glfwGetWindowUserPointer(w));
     if (nw && nw->key_cb) nw->key_cb(nw, key, scancode, action, mods, nw->key_user);
+}
+
+static void glfw_button_cb(GLFWwindow* w, int button, int action, int mods)
+{
+    NvgWindow* nw = static_cast<NvgWindow*>(glfwGetWindowUserPointer(w));
+    if (nw && nw->button_cb) nw->button_cb(nw, button, action, mods, nw->button_user);
 }
 
 int nvgwin_init(void)
@@ -89,6 +97,8 @@ NvgWindow* nvgwin_create(int w, int h, const char* title, NvgwinProfile profile,
     nw->hasGLContext = profile != NVGWIN_PROFILE_VULKAN;
     nw->key_cb = nullptr;
     nw->key_user = nullptr;
+    nw->button_cb = nullptr;
+    nw->button_user = nullptr;
     glfwSetWindowUserPointer(gw, nw);
     return nw;
 }
@@ -160,6 +170,13 @@ void nvgwin_set_key_callback(NvgWindow* win, NvgwinKeyFn fn, void* user)
     win->key_cb = fn;
     win->key_user = user;
     glfwSetKeyCallback(win->glfw, glfw_key_cb);
+}
+
+void nvgwin_set_mouse_button_callback(NvgWindow* win, NvgwinMouseButtonFn fn, void* user)
+{
+    win->button_cb = fn;
+    win->button_user = user;
+    glfwSetMouseButtonCallback(win->glfw, glfw_button_cb);
 }
 
 #ifdef NANOVG_VULKAN

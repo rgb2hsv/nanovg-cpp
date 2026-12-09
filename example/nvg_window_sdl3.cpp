@@ -13,6 +13,8 @@ struct NvgWindow {
     bool should_close;
     NvgwinKeyFn key_cb;
     void* key_user;
+    NvgwinMouseButtonFn button_cb;
+    void* button_user;
 };
 
 static NvgwinErrorFn g_error_fn = nullptr;
@@ -144,6 +146,8 @@ NvgWindow* nvgwin_create(int w, int h, const char* title, NvgwinProfile profile,
     nw->should_close = false;
     nw->key_cb = nullptr;
     nw->key_user = nullptr;
+    nw->button_cb = nullptr;
+    nw->button_user = nullptr;
     g_active_window = nw;
     g_time_origin_ms = SDL_GetTicks();
     return nw;
@@ -189,6 +193,17 @@ void nvgwin_poll_events(void)
                         if (e.type == SDL_EVENT_KEY_DOWN && e.key.repeat) action = 2;
                         nw->key_cb(nw, key, (int)e.key.scancode, action, (int)e.key.mod, nw->key_user);
                     }
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (nw && nw->button_cb) {
+                    // SDL numbers left, middle, right from 1; GLFW numbers left, right, middle from 0.
+                    const int button = e.button.button == SDL_BUTTON_LEFT ? NVG_MOUSE_BUTTON_LEFT
+                                       : e.button.button == SDL_BUTTON_RIGHT ? NVG_MOUSE_BUTTON_RIGHT
+                                       : e.button.button == SDL_BUTTON_MIDDLE ? NVG_MOUSE_BUTTON_MIDDLE
+                                                                               : e.button.button - 1;
+                    nw->button_cb(nw, button, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? NVG_PRESS : NVG_RELEASE, (int)SDL_GetModState(), nw->button_user);
                 }
                 break;
             default:
@@ -245,6 +260,12 @@ void nvgwin_set_key_callback(NvgWindow* win, NvgwinKeyFn fn, void* user)
 {
     win->key_cb = fn;
     win->key_user = user;
+}
+
+void nvgwin_set_mouse_button_callback(NvgWindow* win, NvgwinMouseButtonFn fn, void* user)
+{
+    win->button_cb = fn;
+    win->button_user = user;
 }
 
 #ifdef NANOVG_VULKAN

@@ -165,9 +165,25 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
     frostedKey(&frosted.state, key);
 }
 
-// Usage: example_stable_fbo [--blur-interval S] [--edges] [--dof] [--dump S]
+// A left click on the demo's "blurImage" cell turns frosted glass on or off; on "blurImage(amount)", soft edges and
+// depth of field.
+static void mouseButton(GLFWwindow* window, int button, int action, int mods)
+{
+    double mx, my;
+    int w, h;
+    NVG_NOTUSED(mods);
+    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
+    glfwGetCursorPos(window, &mx, &my);
+    glfwGetWindowSize(window, &w, &h);
+    frostedClick(&frosted.state, (float)mx, (float)my, (float)w, (float)h);
+}
+
+// Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
+// Frosted glass starts off: click the demo's "blurImage" cell (or press F) for it, and its "blurImage(amount)" cell
+// (or E and D) for soft panel edges and depth of field.
+//   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
-//   --edges, --dof     start with soft panel edges (key E) / depth of field at the mouse (key D) on
+//   --edges, --dof     start with soft panel edges / depth of field at the mouse on (and frosted glass with them)
 //   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
 int main(int argc, char** argv)
 {
@@ -186,17 +202,19 @@ int main(int argc, char** argv)
 
     frostedInit(&frosted.state);
     for (a = 1; a < argc; a++) {
-        if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
+        if (!strcmp(argv[a], "--frosted")) {
+            frosted.state.on = 1;
+        } else if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
             frosted.state.interval = atof(argv[++a]);
             if (frosted.state.interval < 0) frosted.state.interval = 0;
         } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
             dumpAt = atof(argv[++a]);
         } else if (!strcmp(argv[a], "--edges")) {
-            frosted.state.softEdges = 1;
+            frosted.state.on = frosted.state.softEdges = 1;
         } else if (!strcmp(argv[a], "--dof")) {
-            frosted.state.depthOfField = 1;
+            frosted.state.on = frosted.state.depthOfField = 1;
         } else {
-            printf("Usage: example_stable_fbo [--blur-interval S] [--edges] [--dof] [--dump S]\n");
+            printf("Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]\n");
             return -1;
         }
     }
@@ -230,6 +248,7 @@ int main(int argc, char** argv)
     }
 
     glfwSetKeyCallback(window, key);
+    glfwSetMouseButtonCallback(window, mouseButton);
 
     glfwMakeContextCurrent(window);
 #ifdef NANOVG_GLEW
@@ -293,7 +312,7 @@ int main(int argc, char** argv)
         pxRatio = (float)fbWidth / (float)winWidth;
 
         renderPattern(vg, fb, (float)t, pxRatio);
-        blurOk = refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, &data);
+        blurOk = frosted.state.on && refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, &data);
         frostedTick(&frosted.state, t);
 
         // Update and render
@@ -304,7 +323,7 @@ int main(int argc, char** argv)
         nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
         drawScene(vg, fb, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, &data);
         if (blurOk) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, &frosted.images, &frosted.state);
-        renderFrostedPanels(vg, (float)winWidth, (float)winHeight, blurOk ? &frosted.images : NULL, &frosted.state);
+        if (frosted.state.on) renderFrostedPanels(vg, (float)winWidth, (float)winHeight, blurOk ? &frosted.images : NULL, &frosted.state);
 
         renderGraph(vg, 5, 5, &fps);
         renderGraph(vg, 5 + 200 + 5, 5, &cpuGraph);

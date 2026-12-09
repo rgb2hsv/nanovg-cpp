@@ -30,6 +30,7 @@ void renderClassicDemo(nvg::Context& vg, float x, float y, float width, float he
 // Frosted-glass panels for the examples that blur a render of the window (example_fbo, example_vk --frosted). The
 // blurred image is kept between refreshes; when to refresh is the application's decision, here a fixed interval.
 struct FrostedState {
+    bool on = false;           // frosted glass shown: F, or a click on the "blurImage" demo cell
     int type = 0;              // nvg::BlurType, cycled with B
     double interval = 0.2;     // seconds between refreshes; 0 = every frame. [ and ] halve / double it.
     double lastRefresh = -1e9;
@@ -61,8 +62,12 @@ bool frostedRefreshDue(const FrostedState& f, double t);
 void frostedRefreshed(FrostedState& f, double t);
 // Updates blursPerSecond; call once per frame.
 void frostedTick(FrostedState& f, double t);
-// Handles B, [, ], E and D (GLFW key codes, which NVG_KEY_* share). Returns true if the key was one of them.
+// Handles F, B, [, ], E and D (GLFW key codes, which NVG_KEY_* share). Returns true if the key was one of them.
 bool frostedKey(FrostedState& f, int key);
+// Handles a click at (mx, my) in a demo window of width x height: the "blurImage" cell turns frosted glass on or
+// off; the "blurImage(amount)" cell turns soft edges and depth of field on together (and frosted glass with
+// them), or off. Returns true if the click hit one of the two.
+bool frostedClick(FrostedState& f, float mx, float my, float width, float height);
 // Draws three panels filled with backdropPattern of their blur (img.blurred, or img.edges[i] with softEdges),
 // tinted, labeled with the filter, modes, interval and rate. img == nullptr draws them untextured with "blur not
 // supported".

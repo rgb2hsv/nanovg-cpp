@@ -174,8 +174,26 @@ static void key(NvgWindow* window, int key, int scancode, int action, int mods, 
     frostedKey(frosted.state, key);
 }
 
-// Usage: example_fbo [--blur-interval S] [--dump S]
+// A left click on the demo's "blurImage" cell turns frosted glass on or off; on "blurImage(amount)", soft edges and
+// depth of field.
+static void mouseButton(NvgWindow* window, int button, int action, int mods, void* user)
+{
+    UNUSED(user);
+    UNUSED(mods);
+    if (button != NVG_MOUSE_BUTTON_LEFT || action != NVG_PRESS) return;
+    double mx, my;
+    int w, h;
+    nvgwin_get_cursor_pos(window, &mx, &my);
+    nvgwin_get_window_size(window, &w, &h);
+    frostedClick(frosted.state, static_cast<float>(mx), static_cast<float>(my), static_cast<float>(w), static_cast<float>(h));
+}
+
+// Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
+// Frosted glass starts off: click the demo's "blurImage" cell (or press F) for it, and its "blurImage(amount)" cell
+// (or E and D) for soft panel edges and depth of field.
+//   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
+//   --edges, --dof     start with soft panel edges / depth of field at the mouse on (and frosted glass with them)
 //   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
 int main(int argc, char** argv)
 {
@@ -193,16 +211,18 @@ int main(int argc, char** argv)
     bool success = true;
 
     for (int a = 1; a < argc; a++) {
-        if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
+        if (!strcmp(argv[a], "--frosted")) {
+            frosted.state.on = true;
+        } else if (!strcmp(argv[a], "--blur-interval") && a + 1 < argc) {
             frosted.state.interval = std::max(0.0, atof(argv[++a]));
         } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
             dumpAt = atof(argv[++a]);
         } else if (!strcmp(argv[a], "--edges")) {
-            frosted.state.softEdges = true;
+            frosted.state.on = frosted.state.softEdges = true;
         } else if (!strcmp(argv[a], "--dof")) {
-            frosted.state.depthOfField = true;
+            frosted.state.on = frosted.state.depthOfField = true;
         } else {
-            printf("Usage: example_fbo [--blur-interval S] [--edges] [--dof] [--dump S]\n");
+            printf("Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]\n");
             return -1;
         }
     }
@@ -229,6 +249,7 @@ int main(int argc, char** argv)
     }
 
     nvgwin_set_key_callback(window, key, nullptr);
+    nvgwin_set_mouse_button_callback(window, mouseButton, nullptr);
 
     nvgwin_make_current(window);
 #ifdef NANOVG_GLEW
@@ -292,7 +313,8 @@ int main(int argc, char** argv)
         pxRatio = (float)fbWidth / (float)winWidth;
 
         renderPattern(vg, fb, static_cast<float>(t), pxRatio);
-        const bool blurOk = refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, data);
+        const bool frostedOn = frosted.state.on;
+        const bool blurOk = frostedOn && refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, data);
         frostedTick(frosted.state, t);
 
         // Update and render
@@ -303,7 +325,7 @@ int main(int argc, char** argv)
         vg.beginFrame(static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio);
         drawScene(vg, fb, (float)mx, (float)my, static_cast<float>(winWidth), static_cast<float>(winHeight), static_cast<float>(t), data);
         if (blurOk) renderFrostedBackdrop(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), frosted.images, frosted.state);
-        renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? &frosted.images : nullptr, frosted.state);
+        if (frostedOn) renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? &frosted.images : nullptr, frosted.state);
 
         renderGraph(vg, 5, 5, fps);
         renderGraph(vg, 5 + 200 + 5, 5, cpuGraph);

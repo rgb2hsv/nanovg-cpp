@@ -37,6 +37,7 @@ void renderClassicDemo(NVGcontext* vg, float x, float y, float width, float heig
 // --frosted). The blurred image is kept between refreshes; when to refresh is the application's decision, here a
 // fixed interval. Initialize with frostedInit.
 typedef struct FrostedState {
+    int on;            // frosted glass shown: F, or a click on the "blurImage" demo cell
     int type;          // enum NVGblurType, cycled with B
     double interval;   // seconds between refreshes; 0 = every frame. [ and ] halve / double it.
     double lastRefresh;
@@ -69,8 +70,12 @@ int frostedRefreshDue(const FrostedState* f, double t);
 void frostedRefreshed(FrostedState* f, double t);
 // Updates blursPerSecond; call once per frame.
 void frostedTick(FrostedState* f, double t);
-// Handles B, [, ], E and D (GLFW key codes). Returns nonzero if the key was one of them.
+// Handles F, B, [, ], E and D (GLFW key codes). Returns nonzero if the key was one of them.
 int frostedKey(FrostedState* f, int key);
+// Handles a click at (mx, my) in a demo window of width x height: the "blurImage" cell turns frosted glass on or
+// off; the "blurImage(amount)" cell turns soft edges and depth of field on together (and frosted glass with
+// them), or off. Returns nonzero if the click hit one of the two.
+int frostedClick(FrostedState* f, float mx, float my, float width, float height);
 // Draws three panels filled with nvgBackdropPattern of their blur (img->blurred, or img->edges[i] with softEdges),
 // tinted, labeled with the filter, modes, interval and rate. img == NULL draws them untextured with "blur not
 // supported".
