@@ -73,11 +73,11 @@ void renderPattern(NVGcontext* vg, NVGLUframebuffer* fb, float t, float pxRatio)
     nvgluBindFramebuffer(NULL);
 }
 
-// Frosted glass: the scene is drawn into `backdrop` and blurred into `blurred` only on refresh frames; every frame
-// draws the live scene and fills the panels with the kept blur. How often to refresh is the application's call.
+// Frosted glass: the scene is drawn into `backdrop` and blurred into `images` only on refresh frames; every frame
+// draws the live scene and fills the panels with the kept blurs. How often to refresh is the application's call.
 typedef struct Frosted {
     NVGLUframebuffer* backdrop;  // window-sized render of the scene
-    int blurred;                 // half-size blur of backdrop, kept between refreshes
+    FrostedImages images;        // blurs of backdrop, kept between refreshes (demo.h)
     int width, height;           // framebuffer size both were made for
     FrostedState state;          // filter, refresh interval and rate (demo.h)
 } Frosted;
@@ -114,26 +114,24 @@ static void drawScene(NVGcontext* vg, NVGLUframebuffer* fb, float mx, float my, 
 static void freeFrosted(NVGcontext* vg)
 {
     if (frosted.backdrop != NULL) nvgluDeleteFramebuffer(frosted.backdrop);
-    if (frosted.blurred != 0) nvgDeleteImage(vg, frosted.blurred);
+    frostedDeleteImages(vg, &frosted.images);
     frosted.backdrop = NULL;
-    frosted.blurred = 0;
     frosted.width = frosted.height = 0;
 }
 
 // Re-renders the backdrop and re-blurs it when a refresh is due. Returns 0 if blurring is not available.
 static int refreshFrosted(NVGcontext* vg, NVGLUframebuffer* fb, float mx, float my, int winWidth, int winHeight, int fbWidth, int fbHeight, float pxRatio, double t, DemoData* data)
 {
-    NVGblurParams params;
     if (frosted.width != fbWidth || frosted.height != fbHeight) {
         freeFrosted(vg);
         frosted.backdrop = nvgluCreateFramebuffer(vg, fbWidth, fbHeight, NVG_IMAGE_PREMULTIPLIED);
         // The backdrop's texels are bottom-up (a GL render target); the blur keeps their order, hence FLIPY.
-        frosted.blurred = nvgCreateImageRGBA(vg, fbWidth / 2 > 1 ? fbWidth / 2 : 1, fbHeight / 2 > 1 ? fbHeight / 2 : 1, NVG_IMAGE_FLIPY | NVG_IMAGE_PREMULTIPLIED, NULL);
+        frostedCreateImages(vg, &frosted.images, fbWidth, fbHeight, NVG_IMAGE_FLIPY | NVG_IMAGE_PREMULTIPLIED);
         frosted.width = fbWidth;
         frosted.height = fbHeight;
         frosted.state.force = 1;
     }
-    if (frosted.backdrop == NULL || frosted.blurred == 0) return 0;
+    if (frosted.backdrop == NULL || frosted.images.blurred == 0) return 0;
     if (!frostedRefreshDue(&frosted.state, t)) return 1;
 
     nvgluBindFramebuffer(frosted.backdrop);
@@ -145,10 +143,8 @@ static int refreshFrosted(NVGcontext* vg, NVGLUframebuffer* fb, float mx, float 
     nvgEndFrame(vg);
     nvgluBindFramebuffer(NULL);
 
-    params.type = (enum NVGblurType)frosted.state.type;
-    params.radius = 12.0f * pxRatio;  // in backdrop pixels
-    params.passes = 0;
-    if (!nvgBlurImage(vg, frosted.backdrop->image, frosted.blurred, &params)) return 0;
+    // The backdrop is a GL render target, flagged FLIPY, so amounts made in window coordinates land right.
+    if (!frostedBlur(vg, &frosted.state, &frosted.images, frosted.backdrop->image, (float)winWidth, (float)winHeight, pxRatio, mx, my)) return 0;
     frostedRefreshed(&frosted.state, t);
     return 1;
 }
@@ -169,8 +165,9 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
     frostedKey(&frosted.state, key);
 }
 
-// Usage: example_stable_fbo [--blur-interval S] [--dump S]
+// Usage: example_stable_fbo [--blur-interval S] [--edges] [--dof] [--dump S]
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
+//   --edges, --dof     start with soft panel edges (key E) / depth of field at the mouse (key D) on
 //   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
 int main(int argc, char** argv)
 {
@@ -194,8 +191,12 @@ int main(int argc, char** argv)
             if (frosted.state.interval < 0) frosted.state.interval = 0;
         } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
             dumpAt = atof(argv[++a]);
+        } else if (!strcmp(argv[a], "--edges")) {
+            frosted.state.softEdges = 1;
+        } else if (!strcmp(argv[a], "--dof")) {
+            frosted.state.depthOfField = 1;
         } else {
-            printf("Usage: example_stable_fbo [--blur-interval S] [--dump S]\n");
+            printf("Usage: example_stable_fbo [--blur-interval S] [--edges] [--dof] [--dump S]\n");
             return -1;
         }
     }
@@ -302,7 +303,8 @@ int main(int argc, char** argv)
 
         nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
         drawScene(vg, fb, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, &data);
-        renderFrostedPanels(vg, (float)winWidth, (float)winHeight, blurOk ? frosted.blurred : 0, &frosted.state);
+        if (blurOk) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, &frosted.images, &frosted.state);
+        renderFrostedPanels(vg, (float)winWidth, (float)winHeight, blurOk ? &frosted.images : NULL, &frosted.state);
 
         renderGraph(vg, 5, 5, &fps);
         renderGraph(vg, 5 + 200 + 5, 5, &cpuGraph);

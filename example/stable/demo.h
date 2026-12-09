@@ -16,6 +16,10 @@ struct DemoData {
     int blurSource;
     int blurred[3];
     int blurOk;
+    // Depth-of-field tile: images[1] blurred with an amount (sharp around a focus spot), once at load time. Holds
+    // the unblurred source when that is not supported (focusOk 0).
+    int focusBlurred;
+    int focusOk;
 };
 typedef struct DemoData DemoData;
 
@@ -40,7 +44,24 @@ typedef struct FrostedState {
     int blursThisWindow;
     double windowStart;
     float blursPerSecond;  // measured over the last whole second
+    int softEdges;         // E: each panel's blur fades in from its edges (an nvgBoxGradient amount per panel)
+    int depthOfField;      // D: the window behind the panels is blurred away from the mouse
 } FrostedState;
+// The blurs a frosted example keeps between refreshes, all of its window render.
+typedef struct FrostedImages {
+    int blurred;   // half size, uniform: what the panels show
+    int edges[3];  // half size, per panel: blurred inside panel i, fading to sharp at its edges (softEdges)
+    int dof;       // full size: sharp around the mouse, blurrier with distance (depthOfField)
+} FrostedImages;
+// Creates the images for a srcW x srcH render of the window with imageFlags (NVG_IMAGE_PREMULTIPLIED, and
+// NVG_IMAGE_FLIPY for a GL framebuffer). Returns 0, having created none, if one fails.
+int frostedCreateImages(NVGcontext* vg, FrostedImages* img, int srcW, int srcH, int imageFlags);
+void frostedDeleteImages(NVGcontext* vg, FrostedImages* img);
+// Recomputes the images the current modes show from src, a render of the width x height window at `scale` src
+// pixels per window unit; (mx, my) is the mouse in window units. Returns 0 if a blur failed.
+int frostedBlur(NVGcontext* vg, const FrostedState* f, const FrostedImages* img, int src, float width, float height, float scale, float mx, float my);
+// With depthOfField, covers the window with the depth-of-field blur; call after drawing the scene.
+void renderFrostedBackdrop(NVGcontext* vg, float width, float height, const FrostedImages* img, const FrostedState* f);
 void frostedInit(FrostedState* f);
 // Nonzero when the blurred image should be recomputed this frame.
 int frostedRefreshDue(const FrostedState* f, double t);
@@ -48,11 +69,12 @@ int frostedRefreshDue(const FrostedState* f, double t);
 void frostedRefreshed(FrostedState* f, double t);
 // Updates blursPerSecond; call once per frame.
 void frostedTick(FrostedState* f, double t);
-// Handles B, [ and ] (GLFW key codes). Returns nonzero if the key was one of them.
+// Handles B, [, ], E and D (GLFW key codes). Returns nonzero if the key was one of them.
 int frostedKey(FrostedState* f, int key);
-// Draws three panels filled with nvgBackdropPattern(blurred), tinted, labeled with the filter, interval and rate.
-// blurred == 0 draws them untextured with "blur not supported".
-void renderFrostedPanels(NVGcontext* vg, float width, float height, int blurred, const FrostedState* f);
+// Draws three panels filled with nvgBackdropPattern of their blur (img->blurred, or img->edges[i] with softEdges),
+// tinted, labeled with the filter, modes, interval and rate. img == NULL draws them untextured with "blur not
+// supported".
+void renderFrostedPanels(NVGcontext* vg, float width, float height, const FrostedImages* img, const FrostedState* f);
 
 // Reads back the current GL framebuffer (GL examples only). With compare, diffs against an existing file of the
 // same name. Returns 0 on mismatch.

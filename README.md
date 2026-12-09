@@ -12,7 +12,7 @@ This repository’s **`modernize-cpp`** branch extends upstream NanoVG with a C+
 - **OpenGL backends** — C++ headers: [`nanovg_gl.hpp`](src/nvg/nanovg_gl.hpp), [`nanovg_gl_utils.hpp`](src/nvg/nanovg_gl_utils.hpp). The C API uses the `.h` variants in `stable/`.
 - **Vulkan backend** — Header-only [`nanovg_vk.hpp`](src/nvg/nanovg_vk.hpp) (`nvg::createVk`), a port of the GL3 renderer including this fork's dashed/dotted/glow line styles. It resolves all Vulkan functions through the `vkGetInstanceProcAddr` you pass in, so it does not link against the Vulkan loader. Shaders live in [`src/nvg/shaders/`](src/nvg/shaders/) and are embedded as precompiled SPIR-V. See [Vulkan](#vulkan) below.
 - **Skia-style draw calls** — `nvg::Context` adds one-call methods modeled after `SkCanvas` (`drawRect`, `drawRoundRect`, `drawArc`, `drawImageRect`, `drawImageNine`, `drawVertices`, …) plus the `Rect`, `PaintStyle` and `PointMode` types. See [Skia-style draw calls](#skia-style-draw-calls-c-only) below.
-- **Image blur** — `blurImage` blurs one image into another on the GPU with a Gaussian, Kawase or box filter, and `backdropPattern` fills a shape with a blurred render of the window behind it, for frosted-glass panels. GL (both APIs) and Vulkan. See [Blur and frosted glass](#blur-and-frosted-glass) below.
+- **Image blur** — `blurImage` blurs one image into another on the GPU with a Gaussian, Kawase or box filter, and `backdropPattern` fills a shape with a blurred render of the window behind it, for frosted-glass panels. With a gradient as the amount, how much each pixel is blurred varies, for depth of field and panels whose blur fades in from their edges. GL (both APIs) and Vulkan. See [Blur and frosted glass](#blur-and-frosted-glass) below.
 - **Third-party headers** — `fontstash.h` is under [`src/thirdParty/`](src/thirdParty/). `stb_image.h`, `stb_image_write.h` and `stb_truetype.h` come from the upstream [nothings/stb](https://github.com/nothings/stb) repository via the `external/stb` submodule (`git submodule update --init external/stb`).
 - **Build** — **CMake** is the supported route; **GLEW** is required via `find_package` or the `external/glew` submodule. **GLFW** is required for the stable C API examples (`example_stable_*`) and for C++ examples when SDL3 is not used (`external/glfw` submodule or system package). C++ example targets: `example_gl2`, `example_gl3`, `example_fbo`, **`example_vk`** (Vulkan). The stable C API equivalents are `example_stable_gl2`, `example_stable_gl3`, `example_stable_fbo`, **`example_stable_vk`**. The Vulkan targets, and the **`nanovg_vk`** library that implements the Vulkan C API, need only the Vulkan headers, taken from the pinned `external/Vulkan-Headers` submodule (never a system install), plus a Vulkan driver at runtime. Turn them off with `-DNANOVG_BUILD_VULKAN=OFF`.
 - **SDL3 (optional)** — C++ examples can use **SDL3** instead of GLFW: `-DNANOVG_USE_SDL3=ON`, with SDL3 from `find_package(SDL3)` or the **`external/SDL`** git submodule. Window creation is wrapped in [`example/nvg_window_sdl3.cpp`](example/nvg_window_sdl3.cpp) / [`nvg_window_glfw.cpp`](example/nvg_window_glfw.cpp). CMake option **`NVG_FAST_SQRT`** toggles the fast inverse-sqrt path in the core (`NANOVG_FAST_SQRT`).
@@ -23,7 +23,7 @@ This repository’s **`modernize-cpp`** branch extends upstream NanoVG with a C+
 
 The `example_gl3`, `example_vk`, `example_stable_gl3` and `example_stable_vk` binaries accept `--test N` (and `--test=N`) to run a fixed-frame capture path useful for CI (see `.cursor/skills/verify` in this repo). Each run writes `screenshotNNN.png` to the working directory and compares it against an existing file of the same name, so running two of them from the same directory checks one against the other (Vulkan against GL, or the stable C API against C++). The two agree to within 2/255 per channel, apart from occasional single rows where an edge falls exactly on a pixel center (GL and Vulkan resolve that tie differently).
 
-The same four binaries accept `--blur-test`: it blurs seven known images (each filter, a large radius, in place, a non-premultiplied source, a smaller target) on the first frame, draws the results, reads the window back and measures them: the spread must be within 10% of the requested radius and the total color must be preserved. It prints `blur self-test: PASS` and exits 0, or names the failing cell and exits 1. The GL versions also check that `blurImage` leaves the OpenGL state as it found it.
+The same four binaries accept `--blur-test`: it blurs nine known images (each filter, a large radius, in place, a non-premultiplied source, a smaller target, a long downsampling chain, and a blur whose amount ramps across the image) on the first frame, draws the results, reads the window back and measures them: the spread must be within 10% of the requested radius and the total color must be preserved. It prints `blur self-test: PASS` and exits 0, or names the failing cell and exits 1. The GL versions also check that `blurImage` leaves the OpenGL state as it found it.
 
 ## Screenshot
 <img width="1200" height="860" alt="NanoVG++ demo: classic NanoVG demo tiles on top, Skia-style draw calls panel below" src="docs/demo.png" />
@@ -100,7 +100,7 @@ OpenGL, with the header-only C backend selected by the same `NANOVG_GL2_IMPLEMEN
 NVGcontext* vg = nvgCreateGL3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
 ```
 
-The image blur is `nvgBlurImage(vg, src, dst, &params)` with an `NVGblurParams {type, radius, passes}` (`NVG_BLUR_GAUSSIAN`, `NVG_BLUR_KAWASE`, `NVG_BLUR_BOX`) and returns 0 when nothing was done, and `nvgBackdropPattern(vg, image, alpha)` makes the full-window pattern; see [Blur and frosted glass](#blur-and-frosted-glass).
+The image blur is `nvgBlurImage(vg, src, dst, &params)` with an `NVGblurParams {type, radius, passes}` (`NVG_BLUR_GAUSSIAN`, `NVG_BLUR_KAWASE`, `NVG_BLUR_BOX`) and returns 0 when nothing was done, and `nvgBackdropPattern(vg, image, alpha)` makes the full-window pattern; `nvgBlurImageVariable(vg, src, dst, &params, amount)` takes a gradient amount; see [Blur and frosted glass](#blur-and-frosted-glass).
 
 Vulkan, linking the `nanovg_vk` library (which compiles `nanovg_vk.hpp` once for C callers). The setup and frame protocol are the same as in [Vulkan](#vulkan) above:
 
@@ -299,7 +299,7 @@ vg.endFrame();
 
 `backdropPattern(image, alpha)` is an image pattern that stretches `image` over the whole `beginFrame` window, (0, 0) to (width, height), in screen space whatever the current transform, so a panel filled with it shows the blurred window exactly behind it.
 
-**GL frame sequence.** `blurImage` must be called outside `beginFrame()`/`endFrame()`. It saves and restores the OpenGL state it changes (framebuffer, program, textures, buffers, viewport, blend/scissor/stencil/depth/cull and color mask):
+**GL frame sequence.** `blurImage` must be called outside `beginFrame()`/`endFrame()`. It saves and restores the OpenGL state it changes (framebuffer, program, textures, buffers, viewport, blend enable, function and equation, clear color, scissor/stencil/depth/cull and color mask):
 
 1. `nvgluBindFramebuffer(fb)`, clear, `beginFrame` … draw the backdrop … `endFrame`, `nvgluBindFramebuffer(NULL)`.
 2. `blurImage(fb->image, blurred, params)` with `blurred` created `Flipy | Premultiplied`.
@@ -315,7 +315,21 @@ NanoVG draws with pipelines built for the render pass in `VkCreateInfo`, so the 
 
 **Images you own (handles).** NanoVG does not track the layout or contents of an image wrapped with `createImageFromHandleVk` or `nvglCreateImageFromHandleGL3` (and the other GL variants). Before calling `blurImage` on one, finish writing it and leave it in the layout you registered (on Vulkan, `SHADER_READ_ONLY_OPTIMAL`), recorded earlier in the same command buffer or queue. On Vulkan a handle image cannot be the `dst`, since NanoVG cannot render into an image it did not create; on GL it can.
 
-The demo's "blurImage" tile blurs a photo once at load time. `example_fbo` (GL) and `example_vk --frosted` (Vulkan, key `F`), with their `example_stable_*` versions, show per-frame frosted glass over the animated demo: `B` cycles the filter, `[`/`]` halve or double the refresh interval, `--blur-interval S` sets it (0 = every frame), and the panels show how many blurs ran in the last second.
+**Varying the blur with a gradient.** Pass a gradient as a fourth argument and its alpha decides how much of `radius` each pixel gets: transparent is sharp, opaque is the full radius, RGB is ignored. Make it with `linearGradient`, `radialGradient` or `boxGradient` in `src` pixel coordinates, with (0, 0) the top-left of `src` as drawn (a GL framebuffer is flagged `Flipy`, so window coordinates times the pixel ratio work there too):
+
+```cpp
+// Depth of field: sharp within 80 px of the focus, the full radius from 400 px on.
+nvg::Paint focus = vg.radialGradient(fx, fy, 80, 400, nvg::rgba(0, 0, 0, 0), nvg::rgba(0, 0, 0, 255));
+vg.blurImage(src, dofImage, params, focus);
+
+// A panel whose blur fades in over `fade` px from its edges (sharp at the edge, full inside).
+nvg::Paint edges = vg.boxGradient(x + fade / 2, y + fade / 2, w - fade, h - fade, cornerRadius, fade, nvg::rgba(0, 0, 0, 255), nvg::rgba(0, 0, 0, 0));
+vg.blurImage(src, panelImage, params, edges);
+```
+
+It blurs `src` several times, each an octave stronger up to `radius`, at the reduced sizes the uniform blur would use, then blends the two blurs around each pixel's amount, so in-between amounts look like in-between blurs rather than a crossfade. It costs roughly two to three uniform blurs and is computed into `dst` like any other blur, so the same refresh rules apply: recompute it when the gradient or the content moves. The gradient has no notion of depth, so a sharp object standing in a blurred area is blurred too. Kawase derives its passes from the radius here; an image paint is rejected.
+
+The demo's "blurImage" tile blurs a photo once at load time, and its "blurImage(amount)" tile blurs it with a radial focus. `example_fbo` (GL) and `example_vk --frosted` (Vulkan, key `F`), with their `example_stable_*` versions, show per-frame frosted glass over the animated demo: `B` cycles the filter, `[`/`]` halve or double the refresh interval, `--blur-interval S` sets it (0 = every frame), `E` (`--edges`) fades each panel's blur in from its edges, `D` (`--dof`) blurs the window behind the panels away from the mouse, and the panels show how many blur refreshes ran in the last second.
 
 ## Understanding Composite Paths
 

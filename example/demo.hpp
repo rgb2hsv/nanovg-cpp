@@ -12,6 +12,10 @@ struct DemoData {
     int blurSource = 0;
     std::array<int, 3> blurred{};
     bool blurOk = false;
+    // Depth-of-field tile: images[1] blurred with an amount (sharp around a focus spot), once at load time. Holds
+    // the unblurred source when that is not supported (focusOk false).
+    int focusBlurred = 0;
+    bool focusOk = false;
 };
 
 int loadDemoData(nvg::Context& vg, DemoData& data);
@@ -33,18 +37,36 @@ struct FrostedState {
     int blursThisWindow = 0;   // refreshes since windowStart
     double windowStart = 0;
     float blursPerSecond = 0;  // measured over the last whole second
+    bool softEdges = false;    // E: each panel's blur fades in from its edges (a boxGradient amount per panel)
+    bool depthOfField = false; // D: the window behind the panels is blurred away from the mouse
 };
+// The blurs a frosted example keeps between refreshes, all of its window render.
+struct FrostedImages {
+    int blurred = 0;   // half size, uniform: what the panels show
+    int edges[3]{};    // half size, per panel: blurred inside panel i, fading to sharp at its edges (softEdges)
+    int dof = 0;       // full size: sharp around the mouse, blurrier with distance (depthOfField)
+};
+// Creates the images for a srcW x srcH render of the window with imageFlags (Premultiplied, and Flipy for a GL
+// framebuffer). Returns false, having created none, if one fails.
+bool frostedCreateImages(nvg::Context& vg, FrostedImages& img, int srcW, int srcH, int imageFlags);
+void frostedDeleteImages(nvg::Context& vg, FrostedImages& img);
+// Recomputes the images the current modes show from src, a render of the width x height window at `scale` src
+// pixels per window unit; (mx, my) is the mouse in window units. Returns false if a blur failed.
+bool frostedBlur(nvg::Context& vg, const FrostedState& f, const FrostedImages& img, int src, float width, float height, float scale, float mx, float my);
+// With depthOfField, covers the window with the depth-of-field blur; call after drawing the scene.
+void renderFrostedBackdrop(nvg::Context& vg, float width, float height, const FrostedImages& img, const FrostedState& f);
 // True when the blurred image should be recomputed this frame.
 bool frostedRefreshDue(const FrostedState& f, double t);
 // Records a refresh done at time t.
 void frostedRefreshed(FrostedState& f, double t);
 // Updates blursPerSecond; call once per frame.
 void frostedTick(FrostedState& f, double t);
-// Handles B, [ and ] (GLFW key codes, which NVG_KEY_* share). Returns true if the key was one of them.
+// Handles B, [, ], E and D (GLFW key codes, which NVG_KEY_* share). Returns true if the key was one of them.
 bool frostedKey(FrostedState& f, int key);
-// Draws three panels filled with backdropPattern(blurred), tinted, labeled with the filter, interval and rate.
-// blurred == 0 draws them untextured with "blur not supported".
-void renderFrostedPanels(nvg::Context& vg, float width, float height, int blurred, const FrostedState& f);
+// Draws three panels filled with backdropPattern of their blur (img.blurred, or img.edges[i] with softEdges),
+// tinted, labeled with the filter, modes, interval and rate. img == nullptr draws them untextured with "blur not
+// supported".
+void renderFrostedPanels(nvg::Context& vg, float width, float height, const FrostedImages* img, const FrostedState& f);
 
 // Reads back the current GL framebuffer (GL examples only).
 bool saveScreenShot(int w, int h, int premult, const std::string& name, bool compare = false);

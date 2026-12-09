@@ -83,11 +83,11 @@ void renderPattern(nvg::Context& vg, GlUtilsFramebuffer* fb, float t, float pxRa
     nvgluBindFramebuffer(NULL);
 }
 
-// Frosted glass: the scene is drawn into `backdrop` and blurred into `blurred` only on refresh frames; every frame
-// draws the live scene and fills the panels with the kept blur. How often to refresh is the application's call.
+// Frosted glass: the scene is drawn into `backdrop` and blurred into `images` only on refresh frames; every frame
+// draws the live scene and fills the panels with the kept blurs. How often to refresh is the application's call.
 struct Frosted {
     GlUtilsFramebuffer* backdrop = nullptr;  // window-sized render of the scene
-    int blurred = 0;                         // half-size blur of backdrop, kept between refreshes
+    FrostedImages images;                    // blurs of backdrop, kept between refreshes (demo.hpp)
     int width = 0, height = 0;               // framebuffer size both were made for
     FrostedState state;                      // filter, refresh interval and rate (demo.hpp)
 };
@@ -122,9 +122,8 @@ static void drawScene(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, float 
 static void freeFrosted(nvg::Context& vg)
 {
     if (frosted.backdrop != nullptr) nvgluDeleteFramebuffer(frosted.backdrop);
-    if (frosted.blurred != 0) vg.deleteImage(frosted.blurred);
+    frostedDeleteImages(vg, frosted.images);
     frosted.backdrop = nullptr;
-    frosted.blurred = 0;
     frosted.width = frosted.height = 0;
 }
 
@@ -135,12 +134,12 @@ static bool refreshFrosted(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, f
         freeFrosted(vg);
         frosted.backdrop = nvgluCreateFramebuffer(vg, fbWidth, fbHeight, static_cast<int>(nvg::ImageFlags::Premultiplied));
         // The backdrop's texels are bottom-up (a GL render target); the blur keeps their order, hence Flipy.
-        frosted.blurred = vg.createImageRGBA(std::max(1, fbWidth / 2), std::max(1, fbHeight / 2), static_cast<int>(nvg::ImageFlags::Flipy | nvg::ImageFlags::Premultiplied), nullptr);
+        frostedCreateImages(vg, frosted.images, fbWidth, fbHeight, static_cast<int>(nvg::ImageFlags::Flipy | nvg::ImageFlags::Premultiplied));
         frosted.width = fbWidth;
         frosted.height = fbHeight;
         frosted.state.force = true;
     }
-    if (frosted.backdrop == nullptr || frosted.blurred == 0) return false;
+    if (frosted.backdrop == nullptr || frosted.images.blurred == 0) return false;
     if (!frostedRefreshDue(frosted.state, t)) return true;
 
     nvgluBindFramebuffer(frosted.backdrop);
@@ -152,10 +151,8 @@ static bool refreshFrosted(nvg::Context& vg, GlUtilsFramebuffer* fb, float mx, f
     vg.endFrame();
     nvgluBindFramebuffer(NULL);
 
-    nvg::BlurParams params;
-    params.type = static_cast<nvg::BlurType>(frosted.state.type);
-    params.radius = 12.0f * pxRatio;  // in backdrop pixels
-    if (!vg.blurImage(frosted.backdrop->image, frosted.blurred, params)) return false;
+    // The backdrop is a GL render target, flagged Flipy, so amounts made in window coordinates land right.
+    if (!frostedBlur(vg, frosted.state, frosted.images, frosted.backdrop->image, static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio, mx, my)) return false;
     frostedRefreshed(frosted.state, t);
     return true;
 }
@@ -200,8 +197,12 @@ int main(int argc, char** argv)
             frosted.state.interval = std::max(0.0, atof(argv[++a]));
         } else if (!strcmp(argv[a], "--dump") && a + 1 < argc) {
             dumpAt = atof(argv[++a]);
+        } else if (!strcmp(argv[a], "--edges")) {
+            frosted.state.softEdges = true;
+        } else if (!strcmp(argv[a], "--dof")) {
+            frosted.state.depthOfField = true;
         } else {
-            printf("Usage: example_fbo [--blur-interval S] [--dump S]\n");
+            printf("Usage: example_fbo [--blur-interval S] [--edges] [--dof] [--dump S]\n");
             return -1;
         }
     }
@@ -301,7 +302,8 @@ int main(int argc, char** argv)
 
         vg.beginFrame(static_cast<float>(winWidth), static_cast<float>(winHeight), pxRatio);
         drawScene(vg, fb, (float)mx, (float)my, static_cast<float>(winWidth), static_cast<float>(winHeight), static_cast<float>(t), data);
-        renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? frosted.blurred : 0, frosted.state);
+        if (blurOk) renderFrostedBackdrop(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), frosted.images, frosted.state);
+        renderFrostedPanels(vg, static_cast<float>(winWidth), static_cast<float>(winHeight), blurOk ? &frosted.images : nullptr, frosted.state);
 
         renderGraph(vg, 5, 5, fps);
         renderGraph(vg, 5 + 200 + 5, 5, cpuGraph);

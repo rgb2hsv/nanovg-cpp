@@ -18,9 +18,9 @@
 // NanoVG demo rendered with the Vulkan backend through the C API (nanovg_vk.h). C counterpart of
 // example/example_vk.cpp, using GLFW directly like the other C examples.
 //
-// Usage: example_stable_vk [--test N] [--blur-test] [--frosted [--blur-interval S]] [--dump S]   (as example_vk)
+// Usage: example_stable_vk [--test N] [--blur-test] [--frosted [--blur-interval S] [--edges] [--dof]] [--dump S]   (as example_vk)
 // Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha, F frosted glass, B filter,
-// [ / ] blur refresh interval.
+// [ / ] blur refresh interval, E soft panel edges, D depth of field at the mouse.
 //
 
 #define VK_NO_PROTOTYPES
@@ -325,7 +325,7 @@ static int createRenderPass(App* app)
     return vkOk(vkCreateRenderPass(app->device, &rpci, NULL, &app->renderPass), "vkCreateRenderPass");
 }
 
-// Frosted glass (--frosted, key F): on refresh frames the demo is rendered into `color` and blurred into `blurred`;
+// Frosted glass (--frosted, key F): on refresh frames the demo is rendered into `color` and blurred into `images`;
 // every frame draws the live demo plus panels filled with the kept blur.
 typedef struct FrostedVk {
     VkRenderPass pass;  // compatible with app.renderPass; color ends in SHADER_READ_ONLY_OPTIMAL
@@ -334,9 +334,9 @@ typedef struct FrostedVk {
     VkImageView colorView;
     VkFramebuffer framebuffer;
     int backdrop;  // NanoVG image wrapping colorView
-    int blurred;   // half-size blur of backdrop, kept between refreshes
+    FrostedImages images;  // blurs of backdrop, kept between refreshes (demo.h)
     uint32_t width, height;
-    int valid;  // blurred holds a blur
+    int valid;  // images hold the blurs the modes show
     FrostedState state;
 } FrostedVk;
 
@@ -403,12 +403,12 @@ static int createFrostedPass(App* app, FrostedVk* fr)
 static void destroyFrostedImages(App* app, NVGcontext* vg, FrostedVk* fr)
 {
     if (fr->backdrop != 0) nvgDeleteImage(vg, fr->backdrop);
-    if (fr->blurred != 0) nvgDeleteImage(vg, fr->blurred);
+    frostedDeleteImages(vg, &fr->images);
     if (fr->framebuffer) vkDestroyFramebuffer(app->device, fr->framebuffer, NULL);
     if (fr->colorView) vkDestroyImageView(app->device, fr->colorView, NULL);
     if (fr->colorImage) vkDestroyImage(app->device, fr->colorImage, NULL);
     if (fr->colorMemory) vkFreeMemory(app->device, fr->colorMemory, NULL);
-    fr->backdrop = fr->blurred = 0;
+    fr->backdrop = 0;
     fr->framebuffer = VK_NULL_HANDLE;
     fr->colorView = VK_NULL_HANDLE;
     fr->colorImage = VK_NULL_HANDLE;
@@ -427,6 +427,7 @@ static int createFrostedImages(App* app, NVGcontext* vg, FrostedVk* fr)
     VkFramebufferCreateInfo fci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     VkImageView attachments[2];
     const int w = (int)app->extent.width, h = (int)app->extent.height;
+    int imagesOk;
 
     if (fr->pass == VK_NULL_HANDLE && !createFrostedPass(app, fr)) return 0;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -464,11 +465,11 @@ static int createFrostedImages(App* app, NVGcontext* vg, FrostedVk* fr)
     if (!vkOk(vkCreateFramebuffer(app->device, &fci, NULL, &fr->framebuffer), "vkCreateFramebuffer")) return 0;
 
     fr->backdrop = nvgCreateImageFromHandleVk(vg, fr->colorView, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, NVG_IMAGE_PREMULTIPLIED);
-    fr->blurred = nvgCreateImageRGBA(vg, w / 2 > 1 ? w / 2 : 1, h / 2 > 1 ? h / 2 : 1, NVG_IMAGE_PREMULTIPLIED, NULL);
+    imagesOk = frostedCreateImages(vg, &fr->images, w, h, NVG_IMAGE_PREMULTIPLIED);
     fr->width = app->extent.width;
     fr->height = app->extent.height;
     fr->state.force = 1;
-    return fr->backdrop != 0 && fr->blurred != 0;
+    return fr->backdrop != 0 && imagesOk;
 }
 
 static void destroySwapchainResources(App* app)
@@ -814,6 +815,10 @@ int main(int argc, char** argv)
         } else if (!strcmp(argv[i], "--blur-interval") && i + 1 < argc) {
             frosted.state.interval = atof(argv[++i]);
             if (frosted.state.interval < 0) frosted.state.interval = 0;
+        } else if (!strcmp(argv[i], "--edges")) {
+            frosted.state.softEdges = 1;
+        } else if (!strcmp(argv[i], "--dof")) {
+            frosted.state.depthOfField = 1;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {
@@ -972,9 +977,8 @@ int main(int argc, char** argv)
             }
             nvgBeginFrameVk(vg, cmd, frame);
             frostedTick(&frosted.state, t);
-            if (frosted.blurred != 0 && frostedRefreshDue(&frosted.state, t)) {
+            if (frosted.images.blurred != 0 && frostedRefreshDue(&frosted.state, t)) {
                 VkRenderPassBeginInfo obi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-                NVGblurParams params;
                 obi.renderPass = frosted.pass;
                 obi.framebuffer = frosted.framebuffer;
                 obi.renderArea.extent = app.extent;
@@ -985,10 +989,7 @@ int main(int argc, char** argv)
                 renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
                 nvgEndFrame(vg);
                 vkCmdEndRenderPass(cmd);
-                params.type = (enum NVGblurType)frosted.state.type;
-                params.radius = 12.0f * pxRatio;  // in backdrop pixels
-                params.passes = 0;
-                frosted.valid = nvgBlurImage(vg, frosted.backdrop, frosted.blurred, &params);
+                frosted.valid = frostedBlur(vg, &frosted.state, &frosted.images, frosted.backdrop, (float)winWidth, (float)winHeight, pxRatio, (float)mx, (float)my);
                 if (frosted.valid) frostedRefreshed(&frosted.state, t);
             }
         }
@@ -1006,7 +1007,10 @@ int main(int argc, char** argv)
             nvgBlurSelfTestDraw(vg, &blurSelfTest, pxRatio);
         else
             renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
-        if (frostedOn) renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? frosted.blurred : 0, &frosted.state);
+        if (frostedOn) {
+            if (frosted.valid) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, &frosted.images, &frosted.state);
+            renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : NULL, &frosted.state);
+        }
         if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, &fps);
             renderGraph(vg, 5 + 200 + 5, 5, &cpuGraph);
