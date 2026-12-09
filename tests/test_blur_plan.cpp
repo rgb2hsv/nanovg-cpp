@@ -1,0 +1,218 @@
+// Unit tests for the blur planner in nanovg_blur.h (CPU only, no GPU).
+#include "nanovg_blur.h"
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+static int gFailures = 0;
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            std::printf("%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++gFailures;                                                     \
+        }                                                                    \
+    } while (0)
+
+static bool near(double a, double b, double relTol) { return std::fabs(a - b) <= relTol * std::fabs(b); }
+
+// Expands a LINEAR pass into discrete weights w[i + n] for offsets -n..n by splitting each +-o tap bilinearly.
+static void expand(const NVGblurPass& p, std::vector<double>& w, int& n)
+{
+    n = 0;
+    for (int i = 0; i < p.ntaps; ++i) n = std::max(n, static_cast<int>(std::floor(p.offsets[i])) + 1);
+    w.assign(2 * n + 1, 0.0);
+    w[n] += p.center;
+    for (int i = 0; i < p.ntaps; ++i) {
+        const double o = p.offsets[i];
+        const int lo = static_cast<int>(std::floor(o));
+        const double f = o - lo;
+        for (int s : {-1, 1}) {
+            w[n + s * lo] += p.weights[i] * (1.0 - f);
+            w[n + s * (lo + 1)] += p.weights[i] * f;
+        }
+    }
+}
+
+static void moments(const std::vector<double>& w, int n, double& sum, double& var)
+{
+    sum = 0.0;
+    var = 0.0;
+    for (int i = -n; i <= n; ++i) {
+        sum += w[i + n];
+        var += w[i + n] * i * i;
+    }
+    var /= sum;
+}
+
+static double linearVariance(const NVGblurPass& p)
+{
+    std::vector<double> w;
+    int n;
+    expand(p, w, n);
+    double sum, var;
+    moments(w, n, sum, var);
+    return var;
+}
+
+static void gaussianVarianceMatches()
+{
+    for (float sigma : {0.5f, 1.0f, 3.0f, 8.0f, 15.0f}) {
+        NVGblurPlan plan;
+        CHECK(nvg__blurMakePlan(0, sigma, sigma, 0, &plan) == 1);
+        CHECK(plan.levels == (sigma > 10.0f ? 1 : 0));
+        const double s = sigma / std::pow(2.0, plan.levels);
+        CHECK(plan.npasses == 2);
+        CHECK(plan.passes[0].kind == NVG_BLURPASS_LINEAR_H);
+        CHECK(plan.passes[1].kind == NVG_BLURPASS_LINEAR_V);
+        CHECK(plan.passes[0].ntaps <= NVG_BLUR_MAX_TAPS);
+        std::vector<double> w;
+        int n;
+        expand(plan.passes[0], w, n);
+        double sum, var;
+        moments(w, n, sum, var);
+        CHECK(std::fabs(sum - 1.0) < 1e-4);
+        CHECK(near(var, s * s, 0.02));
+        CHECK(std::fabs(nvg__blurPassVariance(&plan.passes[0]) - var) < 1e-3 * (1.0 + var));
+    }
+}
+
+static void gaussianLargeSigmaDownsamples()
+{
+    NVGblurPlan plan;
+    CHECK(nvg__blurMakePlan(0, 40.0f, 40.0f, 0, &plan) == 1);
+    CHECK(plan.levels >= 1);
+    for (int i = 0; i < plan.npasses; ++i) CHECK(plan.passes[i].ntaps <= NVG_BLUR_MAX_TAPS);
+    const double scaled = linearVariance(plan.passes[0]) * std::pow(4.0, plan.levels);
+    CHECK(near(scaled, 1600.0, 0.03));
+}
+
+static void boxVarianceMatches()
+{
+    for (float sigma : {1.0f, 3.0f, 8.0f}) {
+        for (int passes : {0, 5}) {
+            NVGblurPlan plan;
+            CHECK(nvg__blurMakePlan(2, sigma, sigma, passes, &plan) == 1);
+            const int n = passes ? passes : 3;
+            CHECK(plan.npasses == 2 * n);
+            double total = 0.0;
+            int h = 0;
+            for (int i = 0; i < plan.npasses; ++i) {
+                if (plan.passes[i].kind != NVG_BLURPASS_LINEAR_H) continue;
+                ++h;
+                total += linearVariance(plan.passes[i]);
+            }
+            CHECK(h == n);
+            CHECK(near(total * std::pow(4.0, plan.levels), sigma * sigma, 0.02));
+        }
+    }
+}
+
+static void kawaseVarianceMatches()
+{
+    for (float sigma : {1.0f, 2.5f, 4.0f, 10.0f}) {
+        NVGblurPlan plan;
+        CHECK(nvg__blurMakePlan(1, sigma, sigma, 0, &plan) == 1);
+        CHECK(plan.npasses >= 1);
+        double total = 0.0;
+        for (int i = 0; i < plan.npasses; ++i) {
+            CHECK(plan.passes[i].kind == NVG_BLURPASS_KAWASE);
+            total += nvg__blurPassVariance(&plan.passes[i]);
+        }
+        CHECK(near(total * std::pow(4.0, plan.levels), sigma * sigma, 0.02));
+    }
+    NVGblurPlan plan;
+    CHECK(nvg__blurMakePlan(1, 3.0f, 3.0f, 4, &plan) == 1);
+    CHECK(plan.npasses == 4);
+    for (int i = 0; i < 4; ++i) CHECK(std::fabs(plan.passes[i].kawase - (i + 0.5f)) < 1e-6f);
+}
+
+static void invalidInput()
+{
+    NVGblurPlan plan;
+    CHECK(nvg__blurMakePlan(3, 2.0f, 2.0f, 0, &plan) == 0);
+    CHECK(nvg__blurMakePlan(0, -1.0f, 2.0f, 0, &plan) == 0);
+    CHECK(nvg__blurMakePlan(0, 2.0f, 2.0f, -1, &plan) == 0);
+    CHECK(nvg__blurMakePlan(0, 0.01f, 0.01f, 0, &plan) == 1);
+    CHECK(plan.npasses == 0);
+}
+
+static void checkChain(const NVGblurStep* steps, int n, int srcPremul, int dstPremul)
+{
+    CHECK(n > 0);
+    if (n <= 0) return;
+    CHECK(steps[0].from == NVG_BLUR_IMG_SRC);
+    CHECK(steps[n - 1].to == NVG_BLUR_IMG_DST);
+    for (int i = 1; i < n; ++i) CHECK(steps[i].from == steps[i - 1].to);
+    for (int i = 0; i < n; ++i) {
+        CHECK(steps[i].premulIn == (i == 0 && !srcPremul ? 1 : 0));
+        CHECK(steps[i].unpremulOut == (i == n - 1 && !dstPremul ? 1 : 0));
+    }
+}
+
+static void stepsChain()
+{
+    struct Case { int type; float sigma; int sw, sh, dw, dh; };
+    for (const Case& c : {Case{0, 3, 64, 64, 64, 64}, Case{1, 3, 256, 256, 32, 32}, Case{2, 3, 256, 256, 32, 32}, Case{0, 40, 128, 128, 128, 128}}) {
+        NVGblurPlan plan;
+        CHECK(nvg__blurMakePlan(c.type, c.sigma, c.sigma, 0, &plan) == 1);
+        NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+        const int n = nvg__blurMakeSteps(&plan, c.sw, c.sh, c.dw, c.dh, 0, 0, 0, steps);
+        checkChain(steps, n, 0, 0);
+        if (c.sigma == 40) CHECK(plan.levels > 0);
+    }
+}
+
+static void stepsInPlace()
+{
+    for (int type = 0; type < 3; ++type) {
+        NVGblurPlan plan;
+        CHECK(nvg__blurMakePlan(type, 3.0f, 3.0f, type == 1 ? 1 : 0, &plan) == 1);
+        NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+        const int n = nvg__blurMakeSteps(&plan, 64, 64, 64, 64, 1, 1, 1, steps);
+        checkChain(steps, n, 1, 1);
+        CHECK(n >= 2);
+        for (int i = 0; i + 1 < n; ++i) CHECK(steps[i].to != NVG_BLUR_IMG_DST);
+        for (int i = 1; i < n; ++i) CHECK(steps[i].from != NVG_BLUR_IMG_SRC);
+    }
+    NVGblurPlan plan;
+    CHECK(nvg__blurMakePlan(0, 0.0f, 0.0f, 0, &plan) == 1);
+    NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+    CHECK(nvg__blurMakeSteps(&plan, 64, 64, 64, 64, 1, 1, 1, steps) == 0);
+    CHECK(nvg__blurMakeSteps(&plan, 64, 64, 64, 64, 1, 1, 0, steps) == 1);
+}
+
+static void stepsDownsampleSizes()
+{
+    NVGblurPlan plan;
+    CHECK(nvg__blurMakePlan(0, 2.0f, 2.0f, 0, &plan) == 1);
+    NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+    const int n = nvg__blurMakeSteps(&plan, 256, 256, 32, 32, 1, 1, 0, steps);
+    checkChain(steps, n, 1, 1);
+    const int expect[] = {128, 64, 32};
+    int i = 0;
+    for (; i < n && steps[i].pass < 0; ++i) {
+        CHECK(i < 3);
+        if (i < 3) CHECK(steps[i].w == expect[i] && steps[i].h == expect[i]);
+    }
+    CHECK(i == 3);
+    for (; i < n; ++i) CHECK(steps[i].w == 32 && steps[i].h == 32);
+}
+
+int main()
+{
+    gaussianVarianceMatches();
+    gaussianLargeSigmaDownsamples();
+    boxVarianceMatches();
+    kawaseVarianceMatches();
+    invalidInput();
+    stepsChain();
+    stepsInPlace();
+    stepsDownsampleSizes();
+    if (gFailures) {
+        std::printf("test_blur_plan: %d failure(s)\n", gFailures);
+        return 1;
+    }
+    std::printf("test_blur_plan: all passed\n");
+    return 0;
+}

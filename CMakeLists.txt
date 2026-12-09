@@ -326,3 +326,12 @@ install(TARGETS ${TARGETS}
         INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
+
+option(NANOVG_BUILD_TESTS "Build the CPU unit tests (run with ctest)" ON)
+if(NANOVG_BUILD_TESTS)
+	enable_testing()
+	add_executable(test_blur_plan tests/test_blur_plan.cpp)
+	target_compile_features(test_blur_plan PRIVATE cxx_std_20)
+	target_include_directories(test_blur_plan PRIVATE ${NVG_SRC_DIR})
+	add_test(NAME blur_plan COMMAND test_blur_plan)
+endif()
