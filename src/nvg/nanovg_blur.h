@@ -59,7 +59,8 @@ typedef struct NVGblurPass {
 } NVGblurPass;
 
 typedef struct NVGblurPlan {
-    int levels; /* resolution halvings below the dst size the passes run at */
+    int levels;   /* resolution halvings below the dst size the passes run at */
+    int noShrink; /* axes the halvings skip because they are not blurred: 1 the width, 2 the height */
     int npasses;
     NVGblurPass passes[NVG_BLUR_MAX_PASSES];
 } NVGblurPlan;
@@ -215,6 +216,7 @@ NVG_BLUR_INLINE int nvg__blurMakePlan(int type, float sigmaX, float sigmaY, int 
     int i;
     if (plan == 0) return 0;
     plan->levels = 0;
+    plan->noShrink = 0;
     plan->npasses = 0;
     /* The comparisons are false for NaN, and the upper bound rejects infinity. */
     if (type < 0 || type > 2 || !(sigmaX >= 0.0f && sigmaX <= 3.4e38f) || !(sigmaY >= 0.0f && sigmaY <= 3.4e38f) || passes < 0) return 0;
@@ -222,6 +224,7 @@ NVG_BLUR_INLINE int nvg__blurMakePlan(int type, float sigmaX, float sigmaY, int 
     if (sy > NVG_BLUR_MAX_SIGMA) sy = NVG_BLUR_MAX_SIGMA;
     smax = sx > sy ? sx : sy;
     if (smax < 0.05) return 1;
+    if (type != 1) plan->noShrink = (sx < 0.05 ? 1 : 0) | (sy < 0.05 ? 2 : 0);
 
     if (type == 0) {
         while (ceil(3.5 * smax) > 2 * NVG_BLUR_MAX_TAPS) {
@@ -282,6 +285,19 @@ NVG_BLUR_INLINE int nvg__blurMakePlan(int type, float sigmaX, float sigmaY, int 
     return 1;
 }
 
+/* Restricts a blur to one axis. direction: 0 both, 1 horizontal only, 2 vertical only (as nvg::BlurDirection).
+   Zeroes the other axis's sigma; Kawase samples diagonally, so a one-axis Kawase blur becomes Gaussian (type 0).
+   Returns 0 for a direction out of range. */
+NVG_BLUR_INLINE int nvg__blurApplyDirection(int direction, int* type, float* sigmaX, float* sigmaY)
+{
+    if (direction < 0 || direction > 2) return 0;
+    if (direction == 0) return 1;
+    if (direction == 1) *sigmaY = 0.0f;
+    else *sigmaX = 0.0f;
+    if (*type == 1) *type = 0;
+    return 1;
+}
+
 NVG_BLUR_INLINE void nvg__blurPushStep(NVGblurStep* steps, int* n, int from, int to, int w, int h, int pass)
 {
     NVGblurStep* s = &steps[(*n)++];
@@ -302,8 +318,8 @@ NVG_BLUR_INLINE int nvg__blurMakeSteps(const NVGblurPlan* plan, int srcW, int sr
 {
     int n = 0, from = NVG_BLUR_IMG_SRC, slot = 0, curW = srcW, curH = srcH, workW, workH, i;
     if (plan == 0 || steps == 0 || srcW < 1 || srcH < 1 || dstW < 1 || dstH < 1) return 0;
-    workW = dstW >> plan->levels;
-    workH = dstH >> plan->levels;
+    workW = (plan->noShrink & 1) ? dstW : dstW >> plan->levels;
+    workH = (plan->noShrink & 2) ? dstH : dstH >> plan->levels;
     if (workW < 1) workW = 1;
     if (workH < 1) workH = 1;
 

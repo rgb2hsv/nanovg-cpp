@@ -17,11 +17,11 @@
 //
 // NanoVG++ demo rendered with the Vulkan backend (nanovg_vk.hpp).
 //
-// Usage: example_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
+// Usage: example_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--horizontal | --vertical] [--dump S]
 //   --test N  Render a fixed animation and capture N screenshots (screenshotNNN.png in the working directory),
 //             comparing each against an existing file of the same name. Exit code is non-zero on mismatch.
 //
-// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha; F, B, [ / ], E and D as in
+// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha; F, B, H, [ / ], E and D as in
 // example_fbo. A left click on the demo's "blurImage" cell turns the frosted-glass panels on or off (--frosted; --edges
 // also turns them on), and on its "blurImage(amount)" cell depth of field at the mouse (--dof).
 // Set VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation to run under the validation layer.
@@ -793,6 +793,10 @@ int main(int argc, char** argv)
             frosted.state.on = frosted.state.softEdges = true;
         } else if (!strcmp(argv[i], "--dof")) {
             frosted.state.depthOfField = true;
+        } else if (!strcmp(argv[i], "--horizontal")) {
+            frosted.state.direction = 1;
+        } else if (!strcmp(argv[i], "--vertical")) {
+            frosted.state.direction = 2;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {

@@ -18,8 +18,8 @@
 // NanoVG demo rendered with the Vulkan backend through the C API (nanovg_vk.h). C counterpart of
 // example/example_vk.cpp, using GLFW directly like the other C examples.
 //
-// Usage: example_stable_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]   (as example_vk)
-// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha, F frosted glass, B filter,
+// Usage: example_stable_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--horizontal | --vertical] [--dump S]   (as example_vk)
+// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha, F frosted glass, B filter, H blur direction,
 // [ / ] blur refresh interval, E soft panel edges, D depth of field at the mouse. Clicks on the demo's "blurImage"
 // and "blurImage(amount)" cells toggle the panels and depth of field.
 //
@@ -828,6 +828,10 @@ int main(int argc, char** argv)
             frosted.state.on = frosted.state.softEdges = 1;
         } else if (!strcmp(argv[i], "--dof")) {
             frosted.state.depthOfField = 1;
+        } else if (!strcmp(argv[i], "--horizontal")) {
+            frosted.state.direction = 1;
+        } else if (!strcmp(argv[i], "--vertical")) {
+            frosted.state.direction = 2;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {

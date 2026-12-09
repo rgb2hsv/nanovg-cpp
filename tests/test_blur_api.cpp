@@ -22,7 +22,7 @@ struct Stub {
     int nextId = 1;
     std::map<int, std::pair<int, int>> sizes;
     int blurCalls = 0;
-    int src = 0, dst = 0, type = -1, passes = -1;
+    int src = 0, dst = 0, type = -1, passes = -1, direction = -1;
     float radius = -1.0f;
     bool hasAmount = false;
     nvg::BlurAmount amount{};
@@ -54,7 +54,7 @@ void stubFill(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, f
 void stubStroke(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, float, float, int, const nvg::Path*, int) {}
 void stubTriangles(void*, nvg::Paint*, nvg::CompositeOperationState, nvg::Scissor*, const nvg::Vertex*, int, float) {}
 void stubDelete(void*) {}
-int stubBlur(void* u, int src, int dst, int type, float radius, int passes, const nvg::BlurAmount* amount)
+int stubBlur(void* u, int src, int dst, int type, float radius, int passes, int direction, const nvg::BlurAmount* amount)
 {
     Stub* s = static_cast<Stub*>(u);
     ++s->blurCalls;
@@ -63,6 +63,7 @@ int stubBlur(void* u, int src, int dst, int type, float radius, int passes, cons
     s->type = type;
     s->radius = radius;
     s->passes = passes;
+    s->direction = direction;
     s->hasAmount = amount != nullptr;
     if (amount) s->amount = *amount;
     return 1;
@@ -98,7 +99,11 @@ static void hookReceivesParams()
     const int b = ctx.createImageRGBA(32, 32, 0, nullptr);
     CHECK(ctx.blurImage(a, b, nvg::BlurParams{nvg::BlurType::Kawase, 5.0f, 3}));
     CHECK(s.blurCalls == 1);
-    CHECK(s.src == a && s.dst == b && s.type == 1 && s.radius == 5.0f && s.passes == 3);
+    CHECK(s.src == a && s.dst == b && s.type == 1 && s.radius == 5.0f && s.passes == 3 && s.direction == 0);
+    CHECK(ctx.blurImage(a, b, nvg::BlurParams{nvg::BlurType::Gaussian, 5.0f, 0, nvg::BlurDirection::Horizontal}));
+    CHECK(s.direction == 1);
+    CHECK(ctx.blurImage(a, b, nvg::BlurParams{nvg::BlurType::Box, 5.0f, 0, nvg::BlurDirection::Vertical}));
+    CHECK(s.direction == 2);
 }
 
 static void rejectsInsideFrame()
@@ -129,6 +134,8 @@ static void rejectsBadInput()
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{static_cast<nvg::BlurType>(7), 2.0f, 0}));
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, INFINITY, 0}));
     CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, NAN, 0}));
+    CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, 2.0f, 0, static_cast<nvg::BlurDirection>(3)}));
+    CHECK(!ctx.blurImage(a, a, nvg::BlurParams{nvg::BlurType::Gaussian, 2.0f, 0, static_cast<nvg::BlurDirection>(-1)}));
     CHECK(s.blurCalls == 0);
 }
 
@@ -206,11 +213,17 @@ static void stableApiMirrors()
     const int a = nvgCreateImageRGBA(ctx, 64, 64, 0, nullptr);
     NVGblurParams bp{NVG_BLUR_BOX, 4.0f, 2};
     CHECK(nvgBlurImage(ctx, a, a, &bp) == 1);
-    CHECK(s.type == 2 && s.radius == 4.0f && s.passes == 2);
+    CHECK(s.type == 2 && s.radius == 4.0f && s.passes == 2 && s.direction == NVG_BLUR_BOTH);
+    NVGblurParams hp{NVG_BLUR_GAUSSIAN, 4.0f, 0, NVG_BLUR_VERTICAL};
+    CHECK(nvgBlurImage(ctx, a, a, &hp) == 1);
+    CHECK(s.direction == 2);
     CHECK(nvgBlurImage(ctx, a, a, nullptr) == 0);
     NVGpaint g = nvgLinearGradient(ctx, 16, 0, 56, 0, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255));
     CHECK(nvgBlurImageVariable(ctx, a, a, &bp, g) == 1);
     CHECK(s.hasAmount && s.amount.innerAlpha == 0.0f && s.amount.outerAlpha == 1.0f && s.amount.feather == g.feather);
+    hp.direction = NVG_BLUR_HORIZONTAL;
+    CHECK(nvgBlurImageVariable(ctx, a, a, &hp, g) == 1);
+    CHECK(s.direction == 1);
     CHECK(nvgBlurImageVariable(ctx, a, a, nullptr, g) == 0);
     nvgBeginFrame(ctx, 300, 200, 1);
     nvgTranslate(ctx, 5, 5);

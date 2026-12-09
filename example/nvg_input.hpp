@@ -8,6 +8,7 @@
 #define NVG_KEY_D 68
 #define NVG_KEY_E 69
 #define NVG_KEY_F 70
+#define NVG_KEY_H 72
 #define NVG_KEY_LEFT_BRACKET 91
 #define NVG_KEY_RIGHT_BRACKET 93
 #define NVG_KEY_ESCAPE 256

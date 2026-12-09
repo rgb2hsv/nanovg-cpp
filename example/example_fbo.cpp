@@ -200,14 +200,16 @@ static void mouseButton(NvgWindow* window, int button, int action, int mods, voi
     frostedClick(frosted.state, static_cast<float>(mx), static_cast<float>(my), static_cast<float>(w), static_cast<float>(h));
 }
 
-// Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
+// Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--horizontal | --vertical] [--dump S]
 // The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawLine" and "drawGrid" cells of the
 // demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
 // for the panels, and the "blurImage(amount)" cell (or press D) for depth of field; E fades the panels' edges.
+// H cycles the blur direction: both axes, horizontal only, vertical only.
 //   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
 //   --edges            start with the panels on, their blur fading in from their edges
 //   --dof              start with depth of field at the mouse on
+//   --horizontal       start blurring along x only (--vertical: along y only)
 //   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
 int main(int argc, char** argv)
 {
@@ -235,8 +237,12 @@ int main(int argc, char** argv)
             frosted.state.on = frosted.state.softEdges = true;
         } else if (!strcmp(argv[a], "--dof")) {
             frosted.state.depthOfField = true;
+        } else if (!strcmp(argv[a], "--horizontal")) {
+            frosted.state.direction = 1;
+        } else if (!strcmp(argv[a], "--vertical")) {
+            frosted.state.direction = 2;
         } else {
-            printf("Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]\n");
+            printf("Usage: example_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--horizontal | --vertical] [--dump S]\n");
             return -1;
         }
     }

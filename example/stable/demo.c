@@ -998,7 +998,7 @@ int loadDemoData(NVGcontext* vg, DemoData* data)
         nvgImageSize(vg, data->blurSource, &bw, &bh);
         data->blurOk = 1;
         for (i = 0; i < 3; i++) {
-            NVGblurParams params;
+            NVGblurParams params = {0};
             params.type = (enum NVGblurType)i;  // Gaussian, Kawase, Box
             params.radius = 6.0f;
             params.passes = 0;
@@ -1014,7 +1014,7 @@ int loadDemoData(NVGcontext* vg, DemoData* data)
 
         // And once with an amount: sharp around a focus spot, blurrier with distance from it (depth of field).
         {
-            NVGblurParams params;
+            NVGblurParams params = {0};
             NVGpaint focus = nvgRadialGradient(vg, bw * 0.5f, bh * 0.45f, bw * 0.1f, bw * 0.45f, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255));
             params.type = NVG_BLUR_GAUSSIAN;
             params.radius = 5.0f;
@@ -1080,6 +1080,9 @@ int frostedKey(FrostedState* f, int key)
         f->force = 1;
     } else if (key == 66) {  // GLFW_KEY_B
         f->type = (f->type + 1) % 3;
+        f->force = 1;
+    } else if (key == 72) {  // GLFW_KEY_H
+        f->direction = (f->direction + 1) % 3;
         f->force = 1;
     } else if (key == 91) {  // GLFW_KEY_LEFT_BRACKET
         f->interval = f->interval > 1.0 / 60.0 ? f->interval * 0.5 : 0.0;
@@ -1154,11 +1157,12 @@ void frostedDeleteImages(NVGcontext* vg, FrostedImages* img)
 
 int frostedBlur(NVGcontext* vg, const FrostedState* f, const FrostedImages* img, int src, float width, float height, float scale, float mx, float my)
 {
-    NVGblurParams params;
+    NVGblurParams params = {0};
     int ok = 1, i;
     params.type = f->type;
     params.radius = 12.0f * scale;  // 12 window units, in src pixels
     params.passes = 0;
+    params.direction = f->direction;
     if (!f->on) {
         // No panels: only the depth-of-field blur below is shown.
     } else if (f->softEdges) {
@@ -1192,8 +1196,11 @@ void renderFrostedBackdrop(NVGcontext* vg, float width, float height, const Fros
 
 void renderFrostedPanels(NVGcontext* vg, float width, float height, const FrostedImages* img, const FrostedState* f)
 {
+    // Kawase is 2D only, so a one-axis Kawase blur is computed as a Gaussian.
     static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
-    char interval[32], rate[48];
+    static const char* const oneAxis[3] = {"Gaussian", "Kawase as Gaussian", "Box"};
+    static const char* const axes[3] = {"", ", horizontal", ", vertical"};
+    char filter[64], interval[32], rate[48];
     const char* lines[3];
     int i;
     if (f->interval > 0)
@@ -1201,7 +1208,8 @@ void renderFrostedPanels(NVGcontext* vg, float width, float height, const Froste
     else
         snprintf(interval, sizeof(interval), "refresh every frame");
     snprintf(rate, sizeof(rate), "%.1f blurs in the last second", f->blursPerSecond);
-    lines[0] = img != NULL ? names[f->type % 3] : "blur not supported";
+    snprintf(filter, sizeof(filter), "%s%s", (f->direction % 3 ? oneAxis : names)[f->type % 3], axes[f->direction % 3]);
+    lines[0] = img != NULL ? filter : "blur not supported";
     lines[1] = interval;
     lines[2] = rate;
     for (i = 0; i < 3; i++) {
@@ -1226,7 +1234,7 @@ void renderFrostedPanels(NVGcontext* vg, float width, float height, const Froste
         if (i == 0) {
             nvgFontFace(vg, "sans");
             nvgFontSize(vg, 15.0f);
-            nvgText(vg, x + 16, y + 44, "B: filter   [ / ]: refresh interval", NULL);
+            nvgText(vg, x + 16, y + 44, "B: filter   H: direction   [ / ]: refresh", NULL);
         } else if (i == 1) {
             nvgFontFace(vg, "sans");
             nvgFontSize(vg, 15.0f);

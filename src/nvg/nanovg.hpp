@@ -277,11 +277,21 @@ enum class BlurType : int {
     Box = 2,       // `passes` separable box passes (3 by default); approximates a Gaussian
 };
 
+// Axes Context::blurImage blurs along. One axis costs about half of both (half the passes), and a large
+// radius shrinks the working image along that axis only. Kawase samples diagonally, so a one-axis Kawase
+// blur is computed as a Gaussian.
+enum class BlurDirection : int {
+    Both = 0,
+    Horizontal = 1,  // along x only: rows smear, columns stay sharp (motion blur, light streaks)
+    Vertical = 2,    // along y only
+};
+
 struct BlurParams {
     BlurType type = BlurType::Gaussian;
     float radius = 8.0f;  // strength: Gaussian standard deviation in src pixels (as CSS blur())
     int passes = 0;       // Box: box passes per axis (0 = 3). Kawase: 0 = derived from radius, otherwise this
                           // many passes at offsets 0.5, 1.5, 2.5, ... texels (overrides radius). Gaussian: ignored.
+    BlurDirection direction = BlurDirection::Both;
 };
 
 // How much of the blur each pixel gets, for Params::renderBlurImage: the alpha a gradient Paint would have
@@ -407,10 +417,11 @@ struct Params {
     void (*renderStrokeEffect)(void* uptr, Paint* paint, CompositeOperationState compositeOperation, Scissor* scissor, float fringe, float strokeWidth, const float* effect, const Path* paths,
                                int npaths);
     // Optional (may be null): blurs image src into image dst on the GPU, as described at Context::blurImage
-    // (type is a BlurType, radius the Gaussian sigma in src pixels, passes as in BlurParams). amount is null
+    // (type is a BlurType, radius the Gaussian sigma in src pixels, passes and direction (a BlurDirection) as
+    // in BlurParams). amount is null
     // for a uniform blur, else the per-pixel amount (Kawase then ignores passes). Called outside
     // beginFrame()/endFrame(). Returns 1 on success, 0 leaving dst unchanged (dst not RGBA or not renderable).
-    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount);
+    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, int direction, const BlurAmount* amount);
 };
 
 #ifdef _MSC_VER
@@ -520,7 +531,7 @@ public:
     // blurs in place. Edges clamp. Colors are blurred premultiplied; each image's Premultiplied flag says how
     // it is stored. Texels keep their orientation, so give dst the same Flipy flag as src. Returns false,
     // changing nothing, without backend support, for unknown images, a negative or non-finite radius, negative passes, an unknown
-    // type, or inside a frame.
+    // type or direction, or inside a frame.
     bool blurImage(int src, int dst, const BlurParams& params);
     // As above, but how much each pixel is blurred follows a gradient: amount is a linearGradient,
     // radialGradient or boxGradient made in src pixel coordinates ((0, 0) is the top-left of src as drawn,

@@ -1965,7 +1965,7 @@ static TextureVk* blurScratch(VkContext* vk, int slot, int w, int h)
     return &tex;
 }
 
-static int renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, const BlurAmount* amount)
+static int renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, int direction, const BlurAmount* amount)
 {
     VkContext* vk = static_cast<VkContext*>(uptr);
     if (vk->blurFailed) return 0;
@@ -1976,8 +1976,9 @@ static int renderBlurImage(void* uptr, int src, int dst, int type, float radius,
     if (srcTex == nullptr || dstTex == nullptr || dstTex->external || dstTex->type != static_cast<int>(Texture::Rgba) || dstTex->mipLevels != 1) return 0;
 
     NVGblurPlan plan;
-    const float sx = radius * static_cast<float>(dstTex->width) / static_cast<float>(srcTex->width);
-    const float sy = radius * static_cast<float>(dstTex->height) / static_cast<float>(srcTex->height);
+    float sx = radius * static_cast<float>(dstTex->width) / static_cast<float>(srcTex->width);
+    float sy = radius * static_cast<float>(dstTex->height) / static_cast<float>(srcTex->height);
+    if (!nvg__blurApplyDirection(direction, &type, &sx, &sy)) return 0;
     if (!nvg__blurMakePlan(type, sx, sy, passes, &plan)) return 0;
     const int srcPremul = (srcTex->flags & ImageFlags::Premultiplied) != 0 || srcTex->type != static_cast<int>(Texture::Rgba);
     const int dstPremul = (dstTex->flags & ImageFlags::Premultiplied) != 0;

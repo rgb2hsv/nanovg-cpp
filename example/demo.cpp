@@ -1068,6 +1068,9 @@ bool frostedKey(FrostedState& f, int key)
     } else if (key == NVG_KEY_B) {
         f.type = (f.type + 1) % 3;
         f.force = true;
+    } else if (key == NVG_KEY_H) {
+        f.direction = (f.direction + 1) % 3;
+        f.force = true;
     } else if (key == NVG_KEY_LEFT_BRACKET) {
         f.interval = f.interval > 1.0 / 60.0 ? f.interval * 0.5 : 0.0;
     } else if (key == NVG_KEY_RIGHT_BRACKET) {
@@ -1137,6 +1140,7 @@ bool frostedBlur(nvg::Context& vg, const FrostedState& f, const FrostedImages& i
     nvg::BlurParams params;
     params.type = static_cast<nvg::BlurType>(f.type);
     params.radius = 12.0f * scale;  // 12 window units, in src pixels
+    params.direction = static_cast<nvg::BlurDirection>(f.direction);
     bool ok = true;
     if (!f.on) {
         // No panels: only the depth-of-field blur below is shown.
@@ -1171,14 +1175,18 @@ void renderFrostedBackdrop(nvg::Context& vg, float width, float height, const Fr
 
 void renderFrostedPanels(nvg::Context& vg, float width, float height, const FrostedImages* img, const FrostedState& f)
 {
+    // Kawase is 2D only, so a one-axis Kawase blur is computed as a Gaussian.
     static const char* const names[3] = {"Gaussian", "Kawase", "Box"};
-    char interval[32], rate[48];
+    static const char* const oneAxis[3] = {"Gaussian", "Kawase as Gaussian", "Box"};
+    static const char* const axes[3] = {"", ", horizontal", ", vertical"};
+    char filter[64], interval[32], rate[48];
+    snprintf(filter, sizeof(filter), "%s%s", (f.direction % 3 ? oneAxis : names)[f.type % 3], axes[f.direction % 3]);
     if (f.interval > 0)
         snprintf(interval, sizeof(interval), "refresh every %.3g s", f.interval);
     else
         snprintf(interval, sizeof(interval), "refresh every frame");
     snprintf(rate, sizeof(rate), "%.1f blurs in the last second", f.blursPerSecond);
-    const char* lines[3] = {img != nullptr ? names[f.type % 3] : "blur not supported", interval, rate};
+    const char* lines[3] = {img != nullptr ? filter : "blur not supported", interval, rate};
     for (int i = 0; i < 3; i++) {
         const nvg::Rect r = frostedPanel(i, width, height);
         const float x = r.x, y = r.y;
@@ -1201,7 +1209,7 @@ void renderFrostedPanels(nvg::Context& vg, float width, float height, const Fros
         if (i == 0) {
             vg.fontFace("sans");
             vg.fontSize(15.0f);
-            vg.text(x + 16, y + 44, "B: filter   [ / ]: refresh interval", nullptr);
+            vg.text(x + 16, y + 44, "B: filter   H: direction   [ / ]: refresh", nullptr);
         } else if (i == 1) {
             vg.fontFace("sans");
             vg.fontSize(15.0f);

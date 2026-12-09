@@ -556,10 +556,19 @@ enum NVGblurType {
     NVG_BLUR_BOX = 2,       // `passes` separable box passes (3 by default)
 };
 
+// Axes to blur along (see nvg::BlurDirection). One axis costs about half of both; a one-axis Kawase blur is
+// computed as a Gaussian.
+enum NVGblurDirection {
+    NVG_BLUR_BOTH = 0,
+    NVG_BLUR_HORIZONTAL = 1,  // along x only
+    NVG_BLUR_VERTICAL = 2,    // along y only
+};
+
 typedef struct NVGblurParams {
-    int type;      // NVGblurType
-    float radius;  // Gaussian standard deviation in src pixels
-    int passes;    // Box: passes per axis (0 = 3). Kawase: 0 = from radius, else offsets 0.5, 1.5, ... Gaussian: ignored.
+    int type;       // NVGblurType
+    float radius;   // Gaussian standard deviation in src pixels
+    int passes;     // Box: passes per axis (0 = 3). Kawase: 0 = from radius, else offsets 0.5, 1.5, ... Gaussian: ignored.
+    int direction;  // NVGblurDirection (0, the zero-initialized default, blurs both axes)
 } NVGblurParams;
 
 int nvgBlurImage(NVGcontext* ctx, int src, int dst, const NVGblurParams* params);
@@ -1010,9 +1019,9 @@ struct NVGparams {
     void (*renderStrokeEffect)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const float* effect,
                                const NVGpath* paths, int npaths);
     // Optional (may be NULL): blurs image src into dst (see nvgBlurImage); type is an NVGblurType, radius the
-    // Gaussian sigma in src pixels, amount NULL or the per-pixel amount. Returns 1 on success. See
-    // nvg::Params::renderBlurImage.
-    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, const NVGblurAmount* amount);
+    // Gaussian sigma in src pixels, direction an NVGblurDirection, amount NULL or the per-pixel amount. Returns
+    // 1 on success. See nvg::Params::renderBlurImage.
+    int (*renderBlurImage)(void* uptr, int src, int dst, int type, float radius, int passes, int direction, const NVGblurAmount* amount);
 };
 typedef struct NVGparams NVGparams;
 

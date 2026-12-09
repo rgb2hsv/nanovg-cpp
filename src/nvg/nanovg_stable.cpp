@@ -495,15 +495,16 @@ NVGpaint nvgBackdropPattern(NVGcontext* ctx, int image, float alpha)
 int nvgBlurImage(NVGcontext* ctx, int src, int dst, const NVGblurParams* params)
 {
     static_assert(static_cast<int>(NVG_BLUR_KAWASE) == static_cast<int>(nvg::BlurType::Kawase) && static_cast<int>(NVG_BLUR_BOX) == static_cast<int>(nvg::BlurType::Box));
+    static_assert(static_cast<int>(NVG_BLUR_HORIZONTAL) == static_cast<int>(nvg::BlurDirection::Horizontal) && static_cast<int>(NVG_BLUR_VERTICAL) == static_cast<int>(nvg::BlurDirection::Vertical));
     if (ctx == nullptr || params == nullptr) return 0;
-    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes}) ? 1 : 0;
+    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes, static_cast<nvg::BlurDirection>(params->direction)}) ? 1 : 0;
 }
 
 int nvgBlurImageVariable(NVGcontext* ctx, int src, int dst, const NVGblurParams* params, NVGpaint amount)
 {
     static_assert(sizeof(NVGblurAmount) == sizeof(nvg::BlurAmount));
     if (ctx == nullptr || params == nullptr) return 0;
-    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes}, toCpp(amount)) ? 1 : 0;
+    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes, static_cast<nvg::BlurDirection>(params->direction)}, toCpp(amount)) ? 1 : 0;
 }
 
 void nvgScissor(NVGcontext* ctx, float x, float y, float w, float h)
