@@ -211,7 +211,7 @@ if(NANOVG_USE_SDL3)
 else()
 	list(APPEND COMMON_CXX_FILES "example/nvg_window_glfw.cpp")
 endif()
-set(COMMON_STABLE_FILES "example/stable/demo.c" "example/stable/perf.c" "example/blur_selftest.c")
+set(COMMON_STABLE_FILES "example/stable/demo.c" "example/stable/perf.c" "example/blur_selftest.c" "example/stable/blur_selftest_vg.c")
 
 set(TARGETS ${PROJECT_NAME})
 set(NANOVG_EXAMPLE_PROJECTS gl2 gl3 fbo)
