@@ -171,8 +171,8 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
     frostedKey(&frosted.state, key);
 }
 
-// A left click on the demo's "drawRect / drawRoundRect" cell shows or hides the rainbow bars, on "drawImage /
-// drawImageRect" the orange square; on "blurImage", frosted glass; on "blurImage(amount)", soft edges and depth of field.
+// A left click on the demo's "drawRect / drawRoundRect" cell shows or hides the rainbow bars, on "drawGrid" the
+// orange square; on "blurImage", frosted glass; on "blurImage(amount)", soft edges and depth of field.
 static void mouseButton(GLFWwindow* window, int button, int action, int mods)
 {
     double mx, my;
@@ -191,8 +191,8 @@ static void mouseButton(GLFWwindow* window, int button, int action, int mods)
 }
 
 // Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
-// The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawRect / drawRoundRect" and "drawImage /
-// drawImageRect" cells of the demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
+// The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawRect / drawRoundRect" and "drawGrid"
+// cells of the demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
 // for it, and the "blurImage(amount)" cell (or E and D) for soft panel edges and depth of field.
 //   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
