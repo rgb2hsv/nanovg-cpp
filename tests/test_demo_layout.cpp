@@ -47,10 +47,22 @@ static void tileAt()
     CHECK(demoTileAt(50, 50, 80, 700) == -1);
 }
 
+// The FBO examples' overlay parts are toggled by clicking the grid cell of the draw call each exercises.
+static void overlayTiles()
+{
+    CHECK(DEMO_OVERLAY_COUNT == 2 && DEMO_OVERLAY_BARS == 0 && DEMO_OVERLAY_SQUARE == 1);
+    CHECK(DEMO_TILE_RECTS == 0 && DEMO_TILE_IMAGES == 13);
+    CHECK(demoOverlayForTile(DEMO_TILE_RECTS) == DEMO_OVERLAY_BARS);
+    CHECK(demoOverlayForTile(DEMO_TILE_IMAGES) == DEMO_OVERLAY_SQUARE);
+    for (int i = -1; i <= DEMO_TILE_COUNT; i++)
+        if (i != DEMO_TILE_RECTS && i != DEMO_TILE_IMAGES) CHECK(demoOverlayForTile(i) == -1);
+}
+
 int main()
 {
     cellRects();
     tileAt();
+    overlayTiles();
     if (gFailures) {
         std::printf("test_demo_layout: %d failure(s)\n", gFailures);
         return 1;

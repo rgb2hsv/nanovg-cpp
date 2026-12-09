@@ -32,6 +32,7 @@
 #include "nanovg_gl_utils.h"
 #include "demo.h"
 #include "perf.h"
+#include "../demo_layout.h"
 
 void renderPattern(NVGcontext* vg, NVGLUframebuffer* fb, float t, float pxRatio)
 {
@@ -85,6 +86,7 @@ typedef struct Frosted {
 static Frosted frosted;
 static int screenshot = 0;
 static int blowup = 0;
+static int overlay[DEMO_OVERLAY_COUNT];  // the FBO overlay's parts (demo_layout.h), toggled by clicking their draw call's grid cell
 
 // What the panels sit on: the demo plus the FBO pattern stripes and rounded rect.
 static void drawScene(NVGcontext* vg, NVGLUframebuffer* fb, float mx, float my, float winWidth, float winHeight, float t, DemoData* data)
@@ -95,11 +97,15 @@ static void drawScene(NVGcontext* vg, NVGLUframebuffer* fb, float mx, float my, 
     if (fb == NULL) return;
     img = nvgImagePattern(vg, 0, 0, 100, 100, 0, fb->image, 1.0f);
     nvgSave(vg);
-    for (i = 0; i < 20; i++) {
+    for (i = 0; overlay[DEMO_OVERLAY_BARS] && i < 20; i++) {
         nvgBeginPath(vg);
         nvgRect(vg, (float)(10 + i * 30), 10.0f, 10.0f, winHeight - 20);
         nvgFillColor(vg, nvgHSLA(i / 19.0f, 0.5f, 0.5f, 128));
         nvgFill(vg);
+    }
+    if (!overlay[DEMO_OVERLAY_SQUARE]) {
+        nvgRestore(vg);
+        return;
     }
     nvgBeginPath(vg);
     nvgRoundedRect(vg, 140.0f + sinf(t * 1.3f) * 100.0f, 140.0f + cosf(t * 1.71244f) * 100.0f, 250.0f, 250.0f, 20.0f);
@@ -165,22 +171,29 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
     frostedKey(&frosted.state, key);
 }
 
-// A left click on the demo's "blurImage" cell turns frosted glass on or off; on "blurImage(amount)", soft edges and
-// depth of field.
+// A left click on the demo's "drawRect / drawRoundRect" cell shows or hides the rainbow bars, on "drawImage /
+// drawImageRect" the orange square; on "blurImage", frosted glass; on "blurImage(amount)", soft edges and depth of field.
 static void mouseButton(GLFWwindow* window, int button, int action, int mods)
 {
     double mx, my;
-    int w, h;
+    int w, h, toggle;
     NVG_NOTUSED(mods);
     if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
     glfwGetCursorPos(window, &mx, &my);
     glfwGetWindowSize(window, &w, &h);
+    toggle = demoOverlayForTile(demoTileAt((float)mx, (float)my, (float)w, (float)h));
+    if (toggle >= 0) {
+        overlay[toggle] = !overlay[toggle];
+        frosted.state.force = 1;  // the blurred backdrop shows the overlay too
+        return;
+    }
     frostedClick(&frosted.state, (float)mx, (float)my, (float)w, (float)h);
 }
 
 // Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
-// Frosted glass starts off: click the demo's "blurImage" cell (or press F) for it, and its "blurImage(amount)" cell
-// (or E and D) for soft panel edges and depth of field.
+// The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawRect / drawRoundRect" and "drawImage /
+// drawImageRect" cells of the demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
+// for it, and the "blurImage(amount)" cell (or E and D) for soft panel edges and depth of field.
 //   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
 //   --edges, --dof     start with soft panel edges / depth of field at the mouse on (and frosted glass with them)
