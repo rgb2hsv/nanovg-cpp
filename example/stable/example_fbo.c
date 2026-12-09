@@ -172,7 +172,7 @@ static void key(GLFWwindow* window, int key, int scancode, int action, int mods)
 }
 
 // A left click on the demo's "drawLine" cell shows or hides the rainbow bars, on "drawGrid" the orange square; on
-// "blurImage", frosted glass; on "blurImage(amount)", soft edges and depth of field.
+// "blurImage", the frosted-glass panels; on "blurImage(amount)", depth of field.
 static void mouseButton(GLFWwindow* window, int button, int action, int mods)
 {
     double mx, my;
@@ -193,10 +193,11 @@ static void mouseButton(GLFWwindow* window, int button, int action, int mods)
 // Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]
 // The FBO overlay (rainbow bars, orange square) starts hidden: click the "drawLine" and "drawGrid" cells of the
 // demo grid to show it. Frosted glass starts off: click the "blurImage" cell (or press F)
-// for it, and the "blurImage(amount)" cell (or E and D) for soft panel edges and depth of field.
+// for the panels, and the "blurImage(amount)" cell (or press D) for depth of field; E fades the panels' edges.
 //   --frosted          start with frosted glass on
 //   --blur-interval S  seconds between blur refreshes (default 0.2; 0 = every frame)
-//   --edges, --dof     start with soft panel edges / depth of field at the mouse on (and frosted glass with them)
+//   --edges            start with the panels on, their blur fading in from their edges
+//   --dof              start with depth of field at the mouse on
 //   --dump S           at S seconds, save the window to dump.png, print the blur rate and exit
 int main(int argc, char** argv)
 {
@@ -225,7 +226,7 @@ int main(int argc, char** argv)
         } else if (!strcmp(argv[a], "--edges")) {
             frosted.state.on = frosted.state.softEdges = 1;
         } else if (!strcmp(argv[a], "--dof")) {
-            frosted.state.on = frosted.state.depthOfField = 1;
+            frosted.state.depthOfField = 1;
         } else {
             printf("Usage: example_stable_fbo [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]\n");
             return -1;
@@ -325,7 +326,7 @@ int main(int argc, char** argv)
         pxRatio = (float)fbWidth / (float)winWidth;
 
         renderPattern(vg, fb, (float)t, pxRatio);
-        blurOk = frosted.state.on && refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, &data);
+        blurOk = frostedActive(&frosted.state) && refreshFrosted(vg, fb, (float)mx, (float)my, winWidth, winHeight, fbWidth, fbHeight, pxRatio, t, &data);
         frostedTick(&frosted.state, t);
 
         // Update and render

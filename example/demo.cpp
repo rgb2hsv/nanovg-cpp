@@ -1090,14 +1090,17 @@ bool frostedClick(FrostedState& f, float mx, float my, float width, float height
     if (tile == DEMO_TILE_BLUR) {
         f.on = !f.on;
     } else if (tile == DEMO_TILE_FOCUS_BLUR) {
-        const bool off = f.on && f.softEdges && f.depthOfField;
-        f.on = true;
-        f.softEdges = f.depthOfField = !off;
+        f.depthOfField = !f.depthOfField;
     } else {
         return false;
     }
     f.force = true;
     return true;
+}
+
+bool frostedActive(const FrostedState& f)
+{
+    return f.on || f.depthOfField;
 }
 
 // Panel i of the frosted examples, in window units.
@@ -1135,7 +1138,9 @@ bool frostedBlur(nvg::Context& vg, const FrostedState& f, const FrostedImages& i
     params.type = static_cast<nvg::BlurType>(f.type);
     params.radius = 12.0f * scale;  // 12 window units, in src pixels
     bool ok = true;
-    if (f.softEdges) {
+    if (!f.on) {
+        // No panels: only the depth-of-field blur below is shown.
+    } else if (f.softEdges) {
         // Full blur from `fade` inside each panel's edge, none at the edge itself. The amounts are in src pixels.
         const float fade = 48.0f;
         for (int i = 0; i < 3 && ok; i++) {

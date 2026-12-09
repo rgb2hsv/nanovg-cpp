@@ -20,7 +20,8 @@
 //
 // Usage: example_stable_vk [--test N] [--blur-test] [--frosted] [--blur-interval S] [--edges] [--dof] [--dump S]   (as example_vk)
 // Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha, F frosted glass, B filter,
-// [ / ] blur refresh interval, E soft panel edges, D depth of field at the mouse.
+// [ / ] blur refresh interval, E soft panel edges, D depth of field at the mouse. Clicks on the demo's "blurImage"
+// and "blurImage(amount)" cells toggle the panels and depth of field.
 //
 
 #define VK_NO_PROTOTYPES
@@ -826,7 +827,7 @@ int main(int argc, char** argv)
         } else if (!strcmp(argv[i], "--edges")) {
             frosted.state.on = frosted.state.softEdges = 1;
         } else if (!strcmp(argv[i], "--dof")) {
-            frosted.state.on = frosted.state.depthOfField = 1;
+            frosted.state.depthOfField = 1;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {
@@ -977,7 +978,7 @@ int main(int argc, char** argv)
         clears[1].depthStencil.depth = 1.0f;
         // Frosted glass: on refresh frames, render the demo offscreen and blur it, outside the main pass. NanoVG
         // records both into cmd, so nvgBeginFrameVk comes first.
-        frostedOn = frosted.state.on && !testRequested && !blurTest;
+        frostedOn = frostedActive(&frosted.state) && !testRequested && !blurTest;
         if (frostedOn) {
             if (frosted.width != app.extent.width || frosted.height != app.extent.height) {
                 vkDeviceWaitIdle(app.device);
@@ -1018,7 +1019,7 @@ int main(int argc, char** argv)
             renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
         if (frostedOn) {
             if (frosted.valid) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, &frosted.images, &frosted.state);
-            renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : NULL, &frosted.state);
+            if (frosted.state.on) renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : NULL, &frosted.state);
         }
         if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, &fps);

@@ -40,10 +40,10 @@ Every example shows the demo above and these keys: `Esc` quits, `Space` blows up
 |---|---|---|---|
 | "drawLine" | the translucent rainbow bars down the left side | `example_fbo` | |
 | "drawGrid" | the moving orange-bordered square, filled with a grid of dots rendered into an offscreen framebuffer | `example_fbo` | |
-| "blurImage: Gaussian / Kawase / Box" | frosted-glass panels over a blurred render of the window | `example_fbo`, `example_vk` | `F`, `--frosted` |
-| "blurImage(amount): depth of field" | soft panel edges and depth of field together (turning frosted glass on with them) | `example_fbo`, `example_vk` | `E` / `--edges`, `D` / `--dof` |
+| "blurImage: Gaussian / Kawase / Box" | frosted-glass panels filled with a blurred render of the window | `example_fbo`, `example_vk` | `F`, `--frosted` |
+| "blurImage(amount): depth of field" | depth of field: the whole window blurred by a gradient amount, sharp around the mouse and blurrier with distance | `example_fbo`, `example_vk` | `D`, `--dof` |
 
-With frosted glass on, `B` cycles the filter (Gaussian, Kawase, box), `[` and `]` halve or double how often the blur is recomputed (`--blur-interval S`, 0 = every frame), and the panels show how many blurs ran in the last second. Soft edges fade each panel's blur in from its edges; depth of field keeps the window sharp around the mouse and blurs it more with distance. See [Blur and frosted glass](#blur-and-frosted-glass) for how they are made.
+`B` cycles the blur filter (Gaussian, Kawase, box) and `[` and `]` halve or double how often the blurs are recomputed (`--blur-interval S`, 0 = every frame). With the panels on, `E` (`--edges`, which also turns the panels on) fades each panel's blur in from its edges, and the panels show how many blur refreshes ran in the last second. See [Blur and frosted glass](#blur-and-frosted-glass) for how they are made.
 
 Usage
 =====

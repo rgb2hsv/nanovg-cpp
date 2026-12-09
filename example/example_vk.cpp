@@ -21,9 +21,9 @@
 //   --test N  Render a fixed animation and capture N screenshots (screenshotNNN.png in the working directory),
 //             comparing each against an existing file of the same name. Exit code is non-zero on mismatch.
 //
-// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha; with frosted glass: F, B, [ / ],
-// E and D as in example_fbo. A left click on the demo's "blurImage" cell turns frosted glass on or off, and on its
-// "blurImage(amount)" cell soft edges and depth of field (--edges and --dof also turn frosted glass on).
+// Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha; F, B, [ / ], E and D as in
+// example_fbo. A left click on the demo's "blurImage" cell turns the frosted-glass panels on or off (--frosted; --edges
+// also turns them on), and on its "blurImage(amount)" cell depth of field at the mouse (--dof).
 // Set VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation to run under the validation layer.
 //
 
@@ -792,7 +792,7 @@ int main(int argc, char** argv)
         } else if (!strcmp(argv[i], "--edges")) {
             frosted.state.on = frosted.state.softEdges = true;
         } else if (!strcmp(argv[i], "--dof")) {
-            frosted.state.on = frosted.state.depthOfField = true;
+            frosted.state.depthOfField = true;
         } else if (!strcmp(argv[i], "--dump") && i + 1 < argc) {
             dumpAt = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--test")) {
@@ -951,7 +951,7 @@ int main(int argc, char** argv)
         clears[1].depthStencil = {1.0f, 0};
         // Frosted glass: on refresh frames, render the demo offscreen and blur it, outside the main pass. NanoVG
         // records both into cmd, so beginFrameVk comes first.
-        const bool frostedOn = frosted.state.on && !testRequested && !blurTest;
+        const bool frostedOn = frostedActive(frosted.state) && !testRequested && !blurTest;
         if (frostedOn) {
             if (frosted.width != app.extent.width || frosted.height != app.extent.height) {
                 vkDeviceWaitIdle(app.device);
@@ -993,7 +993,7 @@ int main(int argc, char** argv)
             renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, data);
         if (frostedOn) {
             if (frosted.valid) renderFrostedBackdrop(vg, (float)winWidth, (float)winHeight, frosted.images, frosted.state);
-            renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : nullptr, frosted.state);
+            if (frosted.state.on) renderFrostedPanels(vg, (float)winWidth, (float)winHeight, frosted.valid ? &frosted.images : nullptr, frosted.state);
         }
         if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, fps);
