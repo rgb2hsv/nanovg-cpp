@@ -487,6 +487,18 @@ NVGpaint nvgImagePattern(NVGcontext* ctx, float ox, float oy, float ex, float ey
     return toC(ctx->imagePattern(ox, oy, ex, ey, angle, image, alpha));
 }
 
+NVGpaint nvgBackdropPattern(NVGcontext* ctx, int image, float alpha)
+{
+    return toC(ctx->backdropPattern(image, alpha));
+}
+
+int nvgBlurImage(NVGcontext* ctx, int src, int dst, const NVGblurParams* params)
+{
+    static_assert(static_cast<int>(NVG_BLUR_KAWASE) == static_cast<int>(nvg::BlurType::Kawase) && static_cast<int>(NVG_BLUR_BOX) == static_cast<int>(nvg::BlurType::Box));
+    if (ctx == nullptr || params == nullptr) return 0;
+    return ctx->blurImage(src, dst, nvg::BlurParams{static_cast<nvg::BlurType>(params->type), params->radius, params->passes}) ? 1 : 0;
+}
+
 void nvgScissor(NVGcontext* ctx, float x, float y, float w, float h)
 {
     ctx->scissor(x, y, w, h);

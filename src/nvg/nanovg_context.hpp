@@ -145,6 +145,7 @@ protected:
     float devicePxRatio;
     float viewWidth = 0.0f;
     float viewHeight = 0.0f;
+    bool inFrame = false;  // between beginFrame() and endFrame() / cancelFrame()
     std::shared_ptr<FONScontext> fs;
     std::vector<int> fontImages;
     size_t fontImageIdx;
