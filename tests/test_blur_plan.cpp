@@ -233,6 +233,88 @@ static void stepsPremultiplyFirstAtSourceSize()
     }
 }
 
+// Variable blur: level count from the largest sigma (dst pixels).
+static void varLevels()
+{
+    CHECK(nvg__blurVarLevels(0.01f, 0.01f) == 0);
+    CHECK(nvg__blurVarLevels(1.0f, 0.5f) == 1);
+    CHECK(nvg__blurVarLevels(3.0f, 12.0f) == 5);
+    CHECK(nvg__blurVarLevels(1e6f, 1e6f) == NVG_BLUR_MAX_LEVELS);
+}
+
+// Tent weights over the level position: they sum to 1, amount 0 is only the sharp level, amount 1 only the
+// strongest, and an amount whose sigma is level k's is only level k.
+static void varWeights()
+{
+    for (int n = 1; n <= NVG_BLUR_MAX_LEVELS; ++n) {
+        for (int i = 0; i <= 100; ++i) {
+            const float f = nvg__blurVarPosition(i / 100.0f, n);
+            double sum = 0.0;
+            for (int k = 0; k <= n; ++k) {
+                CHECK(nvg__blurVarWeight(f, k) >= 0.0f);
+                sum += nvg__blurVarWeight(f, k);
+            }
+            CHECK(std::fabs(sum - 1.0) < 1e-5);
+        }
+        CHECK(nvg__blurVarWeight(nvg__blurVarPosition(0.0f, n), 0) == 1.0f);
+        CHECK(nvg__blurVarWeight(nvg__blurVarPosition(1.0f, n), n) == 1.0f);
+        CHECK(nvg__blurVarWeight(nvg__blurVarPosition(-1.0f, n), 0) == 1.0f);
+        CHECK(nvg__blurVarWeight(nvg__blurVarPosition(2.0f, n), n) == 1.0f);
+        for (int k = 1; k <= n; ++k) {
+            const float a = std::ldexp(1.0f, k - n);  // sigma of level k over radius
+            CHECK(std::fabs(nvg__blurVarWeight(nvg__blurVarPosition(a, n), k) - 1.0f) < 1e-5f);
+        }
+    }
+}
+
+static void levelSteps()
+{
+    NVGblurPlan plan;
+    NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+    // The sharp level of a premultiplied source of dst's size is src itself.
+    CHECK(nvg__blurMakePlan(0, 0.0f, 0.0f, 0, &plan) == 1);
+    CHECK(nvg__blurMakeLevelSteps(&plan, 64, 64, 64, 64, 1, 0, steps) == 0);
+    // ... but not when it must be premultiplied or resized.
+    int n = nvg__blurMakeLevelSteps(&plan, 64, 64, 64, 64, 0, 0, steps);
+    CHECK(n == 1 && steps[0].from == NVG_BLUR_IMG_SRC && steps[0].to == NVG_BLUR_IMG_LEVEL(0) && steps[0].premulIn == 1);
+    n = nvg__blurMakeLevelSteps(&plan, 128, 128, 32, 32, 1, 0, steps);
+    CHECK(n > 0 && steps[n - 1].to == NVG_BLUR_IMG_LEVEL(0) && steps[n - 1].w == 32 && steps[n - 1].h == 32);
+    // A blurred level ends in its own image; at the working size when the plan downsamples (no upsample).
+    CHECK(nvg__blurMakePlan(0, 3.0f, 3.0f, 0, &plan) == 1);
+    n = nvg__blurMakeLevelSteps(&plan, 64, 64, 64, 64, 1, 2, steps);
+    CHECK(n == 2 && steps[0].from == NVG_BLUR_IMG_SRC && steps[1].to == NVG_BLUR_IMG_LEVEL(2) && steps[1].w == 64);
+    CHECK(nvg__blurMakePlan(0, 40.0f, 40.0f, 0, &plan) == 1 && plan.levels == 3);
+    n = nvg__blurMakeLevelSteps(&plan, 64, 64, 64, 64, 1, 5, steps);
+    CHECK(n > 0 && steps[n - 1].to == NVG_BLUR_IMG_LEVEL(5) && steps[n - 1].w == 8 && steps[n - 1].h == 8 && steps[n - 1].pass >= 0);
+    for (int i = 0; i < n; ++i) {
+        CHECK(steps[i].to != NVG_BLUR_IMG_DST && steps[i].unpremulOut == 0);
+        if (i > 0) CHECK(steps[i].from == steps[i - 1].to);
+    }
+}
+
+static void combineSteps()
+{
+    NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+    // Straight into a premultiplied dst: n + 1 additive steps, the first clears.
+    int n = nvg__blurMakeCombineSteps(3, 50, 40, 1, 0, 1, steps);
+    CHECK(n == 4);
+    for (int k = 0; k < n; ++k) {
+        CHECK(steps[k].pass == NVG_BLUR_PASS_COMBINE && steps[k].level == k && steps[k].clear == (k == 0));
+        CHECK(steps[k].to == NVG_BLUR_IMG_DST && steps[k].w == 50 && steps[k].h == 40 && steps[k].unpremulOut == 0);
+        CHECK(steps[k].from == (k == 0 ? NVG_BLUR_IMG_SRC : NVG_BLUR_IMG_LEVEL(k)));
+    }
+    // In place, or into a non-premultiplied dst: accumulate, then one copy that un-premultiplies if needed.
+    for (int inPlace = 0; inPlace < 2; ++inPlace) {
+        const int dstPremul = inPlace;
+        n = nvg__blurMakeCombineSteps(2, 50, 40, dstPremul, inPlace, 0, steps);
+        CHECK(n == 4);
+        CHECK(steps[0].from == NVG_BLUR_IMG_LEVEL(0));
+        for (int k = 0; k < 3; ++k) CHECK(steps[k].to == NVG_BLUR_IMG_ACC && steps[k].unpremulOut == 0);
+        CHECK(steps[3].pass == -1 && steps[3].from == NVG_BLUR_IMG_ACC && steps[3].to == NVG_BLUR_IMG_DST);
+        CHECK(steps[3].unpremulOut == !dstPremul && steps[3].clear == 0);
+    }
+}
+
 int main()
 {
     stepsPremultiplyFirstAtSourceSize();
@@ -242,6 +324,10 @@ int main()
     kawaseVarianceMatches();
     invalidInput();
     extremeSigma();
+    varLevels();
+    varWeights();
+    levelSteps();
+    combineSteps();
     stepsChain();
     stepsInPlace();
     stepsDownsampleSizes();

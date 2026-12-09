@@ -38,7 +38,14 @@
 /* Sigmas are clamped to this: at it any image fits in one working texel, so a larger one looks the same. It
    keeps plan.levels small (about 17), so shifts by it stay defined. */
 #define NVG_BLUR_MAX_SIGMA 1.0e6
-#define NVG_BLUR_MAX_KAWASE 16 /* Kawase passes per level before the planner halves the resolution */
+#define NVG_BLUR_MAX_KAWASE 16
+/* Variable blur (an amount per pixel): blurred levels besides the sharp level 0, their step endpoints, the
+   accumulator and the step kind that adds a level into it with the weight the amount gives it. */
+#define NVG_BLUR_MAX_LEVELS 8
+#define NVG_BLUR_IMG_LEVEL(k) (2 + (k))
+#define NVG_BLUR_IMG_ACC (3 + NVG_BLUR_MAX_LEVELS)
+#define NVG_BLUR_SLOTS (4 + NVG_BLUR_MAX_LEVELS) /* scratch endpoints: 0, 1, the levels and the accumulator */
+#define NVG_BLUR_PASS_COMBINE -2 /* Kawase passes per level before the planner halves the resolution */
 
 enum { NVG_BLURPASS_LINEAR_H = 0, NVG_BLURPASS_LINEAR_V = 1, NVG_BLURPASS_KAWASE = 2 };
 
@@ -65,6 +72,8 @@ typedef struct NVGblurStep {
     int pass;        /* index into plan->passes, or -1 for a bilinear copy/resample */
     int premulIn;    /* multiply rgb by alpha when reading `from` */
     int unpremulOut; /* divide rgb by alpha when writing `to` */
+    int level;       /* NVG_BLUR_PASS_COMBINE: the level whose weighted image this step adds; else -1 */
+    int clear;       /* NVG_BLUR_PASS_COMBINE: clear `to` to transparent black before adding */
 } NVGblurStep;
 
 /* Variance per axis of one bilinear fetch at offset o (the fetch splits between floor(o) and floor(o) + 1). */
@@ -283,6 +292,8 @@ NVG_BLUR_INLINE void nvg__blurPushStep(NVGblurStep* steps, int* n, int from, int
     s->pass = pass;
     s->premulIn = 0;
     s->unpremulOut = 0;
+    s->level = -1;
+    s->clear = 0;
 }
 
 /* Fills steps; returns the count (0 on failure, or when nothing needs doing: no passes and inPlace).
@@ -335,6 +346,72 @@ NVG_BLUR_INLINE int nvg__blurMakeSteps(const NVGblurPlan* plan, int srcW, int sr
     steps[0].premulIn = !srcPremul;
     steps[n - 1].unpremulOut = !dstPremul;
     return n;
+}
+
+/*
+   Variable blur. Level k (1..n) is src blurred by sigma * 2^(k - n) per axis, level 0 is src resampled to dst's
+   size; a pixel with amount a in [0, 1] (wanting sigma a * sigma) blends the two levels around it.
+*/
+
+/* The number of blurred levels for a full-amount sigma (dst pixels): the smallest n with smax / 2^(n-1) <= 1,
+   so level 1 blurs by at most a pixel, capped at NVG_BLUR_MAX_LEVELS. 0 when smax < 0.05 (nothing to blur). */
+NVG_BLUR_INLINE int nvg__blurVarLevels(float sigmaX, float sigmaY)
+{
+    double smax = sigmaX > sigmaY ? sigmaX : sigmaY;
+    int n = 1;
+    if (!(smax >= 0.05)) return 0;
+    while (n < NVG_BLUR_MAX_LEVELS && smax > 1.0) {
+        smax *= 0.5;
+        ++n;
+    }
+    return n;
+}
+
+/* Level position f in [0, n] of amount a: linear between the sharp level and level 1, then one level per
+   doubling of sigma. Must match the combine shaders. */
+NVG_BLUR_INLINE float nvg__blurVarPosition(float amount, int n)
+{
+    const float t = (amount > 0.0f ? (amount < 1.0f ? amount : 1.0f) : 0.0f) * (float)ldexp(1.0, n - 1);
+    const float f = t < 1.0f ? t : 1.0f + (float)(log(t) / log(2.0));
+    return f < (float)n ? f : (float)n;
+}
+
+/* Weight of level k at position f (a tent; the weights at any f sum to 1). */
+NVG_BLUR_INLINE float nvg__blurVarWeight(float f, int k)
+{
+    const float d = f > (float)k ? f - (float)k : (float)k - f;
+    return d < 1.0f ? 1.0f - d : 0.0f;
+}
+
+/* Steps computing level `level` (planned by `plan`) from src into NVG_BLUR_IMG_LEVEL(level), premultiplied.
+   A level computed at a reduced working size stays at it (the combine samples it bilinearly). Returns the
+   count; 0 when the level is src itself (a premultiplied src of dst's size and nothing to blur). */
+NVG_BLUR_INLINE int nvg__blurMakeLevelSteps(const NVGblurPlan* plan, int srcW, int srcH, int dstW, int dstH, int srcPremul, int level, NVGblurStep* steps)
+{
+    int n = nvg__blurMakeSteps(plan, srcW, srcH, dstW, dstH, srcPremul, 1, 0, steps);
+    if (n == 1 && steps[0].from == NVG_BLUR_IMG_SRC && steps[0].pass == -1 && !steps[0].premulIn && srcW == dstW && srcH == dstH) return 0;
+    if (n >= 2 && plan->levels > 0 && steps[n - 1].pass == -1 && steps[n - 1].from >= 0) --n; /* drop the upsample */
+    if (n > 0) steps[n - 1].to = NVG_BLUR_IMG_LEVEL(level);
+    return n;
+}
+
+/* Steps adding levels 0..n weighted per pixel into dst: straight into dst when it is premultiplied and not
+   src, else into the accumulator followed by a copy into dst (un-premultiplying if dst is stored so).
+   level0IsSrc: level 0 is src itself (nvg__blurMakeLevelSteps returned 0 for it). Returns the count. */
+NVG_BLUR_INLINE int nvg__blurMakeCombineSteps(int n, int dstW, int dstH, int dstPremul, int inPlace, int level0IsSrc, NVGblurStep* steps)
+{
+    const int to = (inPlace || !dstPremul) ? NVG_BLUR_IMG_ACC : NVG_BLUR_IMG_DST;
+    int count = 0, k;
+    for (k = 0; k <= n; ++k) {
+        nvg__blurPushStep(steps, &count, k == 0 ? (level0IsSrc ? NVG_BLUR_IMG_SRC : NVG_BLUR_IMG_LEVEL(0)) : NVG_BLUR_IMG_LEVEL(k), to, dstW, dstH, NVG_BLUR_PASS_COMBINE);
+        steps[count - 1].level = k;
+        steps[count - 1].clear = k == 0;
+    }
+    if (to == NVG_BLUR_IMG_ACC) {
+        nvg__blurPushStep(steps, &count, NVG_BLUR_IMG_ACC, NVG_BLUR_IMG_DST, dstW, dstH, -1);
+        steps[count - 1].unpremulOut = !dstPremul;
+    }
+    return count;
 }
 
 #endif /* NANOVG_BLUR_H */
