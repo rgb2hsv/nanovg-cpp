@@ -190,6 +190,20 @@ NVGpaint nvgBackdropPattern(NVGcontext* ctx, int image, float alpha);
   animated backdrop offscreen, blurred at half size, frosted panels over it. Off by default so `--test` screenshots
   stay comparable with GL; `example_fbo` is the GL counterpart.
 
+The calling pattern, with the refresh decision left entirely to the app:
+
+```cpp
+if (appWantsFreshBlur) {               // app policy: timer, frame count, "content changed", ...
+    renderBackdropInto(fb);            // offscreen pass
+    vg.blurImage(fb->image, blurred, params);   // recompute: the only call that runs the blur
+}
+vg.beginFrame(w, h, px);
+drawLiveContent(vg);
+vg.fillPaint(vg.backdropPattern(blurred, 1.0f));   // use cached: drawing never re-blurs
+vg.beginPath(); vg.roundedRect(...); vg.fill();
+vg.endFrame();
+```
+
 Reusing a kept `dst` safely: on Vulkan a refresh may write `dst` while an earlier frame still in flight samples
 it; the blur render pass's EXTERNAL→0 dependency (fragment-shader read → color write) orders that on the one
 queue, so no extra fencing is needed. On GL the driver orders it.
