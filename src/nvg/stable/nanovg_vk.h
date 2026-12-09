@@ -19,6 +19,9 @@
 // The implementation is compiled into the `nanovg_vk` library (src/nvg/stable/nanovg_vk.cpp), so C programs
 // link `nanovg_vk` in addition to `nanovg`. See nanovg_vk.hpp for the frame protocol: wait for frame slot i,
 // begin your render pass, nvgBeginFrameVk(ctx, cmd, i), nvgBeginFrame ... nvgEndFrame, end the pass, submit.
+// nvgBlurImage must be called outside any render pass: after nvgBeginFrameVk it records into that frame's command
+// buffer (until the next nvgBeginFrameVk), before it into a command buffer of its own that it submits and waits for.
+// The target must be an RGBA image created by NanoVG without NVG_IMAGE_GENERATE_MIPMAPS. See nanovg_vk.hpp.
 //
 #ifndef NANOVG_VK_H
 #define NANOVG_VK_H

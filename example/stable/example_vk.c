@@ -18,7 +18,7 @@
 // NanoVG demo rendered with the Vulkan backend through the C API (nanovg_vk.h). C counterpart of
 // example/example_vk.cpp, using GLFW directly like the other C examples.
 //
-// Usage: example_stable_vk [--test N]   (same capture/compare mode as example_vk)
+// Usage: example_stable_vk [--test N] [--blur-test]   (same capture/compare mode as example_vk)
 // Keys: Esc quit, Space blow up, S screenshot (dump.png), P premultiplied alpha.
 //
 
@@ -34,6 +34,7 @@
 #include "nanovg.h"
 #include "nanovg_vk.h"
 #include "demo.h"
+#include "blur_selftest_vg.h"
 #include "perf.h"
 
 #define FRAMES_IN_FLIGHT 2
@@ -640,13 +641,18 @@ int main(int argc, char** argv)
     PerfGraph fps, cpuGraph, gpuGraph;
     double prevt = 0, cpuTime = 0;
     int testCount = 0, testRemaining, testRequested = 0, success = 1, swapchainOk = 1, i;
+    int blurTest = 0, blurSelfTestOk = 0;  // --blur-test: blur self-test (see blur_selftest.h) on the first frame, then exit
+    NVGblurSelfTest blurSelfTest;
     int fbWidth = 0, fbHeight = 0;
     long long frameCounter = 0;
     const int sampleRate = 5;
     uint32_t frame = 0;
 
+    memset(&blurSelfTest, 0, sizeof(blurSelfTest));
     for (i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--test")) {
+        if (!strcmp(argv[i], "--blur-test")) {
+            blurTest = 1;
+        } else if (!strcmp(argv[i], "--test")) {
             if (i + 1 >= argc || !parseTestCount(argv[i + 1], &testCount)) {
                 printf("Invalid --test N value.\n");
                 return -1;
@@ -716,7 +722,7 @@ int main(int argc, char** argv)
 
     while (!glfwWindowShouldClose(window)) {
         double mx, my, t, dt;
-        int winWidth, winHeight, captureTest, captureKey, capture;
+        int winWidth, winHeight, captureBlur, captureTest, captureKey, capture;
         uint32_t imageIndex = 0;
         float pxRatio;
         VkResult res;
@@ -762,7 +768,8 @@ int main(int argc, char** argv)
         }
         pxRatio = (float)app.extent.width / (float)winWidth;
 
-        captureTest = testRemaining > 0 && frameCounter % sampleRate == 0;
+        captureBlur = blurTest && frameCounter == 0;
+        captureTest = captureBlur || (testRemaining > 0 && frameCounter % sampleRate == 0);
         captureKey = screenshot && !testRequested;
         capture = (captureTest || captureKey) && app.canReadback && ensureReadback(&app, (VkDeviceSize)app.extent.width * app.extent.height * 4);
 
@@ -771,8 +778,17 @@ int main(int argc, char** argv)
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
 
+        if (captureBlur) {
+            // Blurs are recorded into the frame's command buffer, so they must come after nvgBeginFrameVk and
+            // outside the render pass.
+            nvgBeginFrameVk(vg, cmd, frame);
+            blurSelfTestOk = nvgBlurSelfTestCreate(vg, &blurSelfTest);
+        }
+
         memset(clears, 0, sizeof(clears));
-        if (!premult) {
+        if (blurTest) {
+            clears[0].color.float32[3] = 1.0f;
+        } else if (!premult) {
             clears[0].color.float32[0] = 0.3f;
             clears[0].color.float32[1] = 0.3f;
             clears[0].color.float32[2] = 0.32f;
@@ -786,10 +802,13 @@ int main(int argc, char** argv)
         rpbi.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-        nvgBeginFrameVk(vg, cmd, frame);
+        if (!captureBlur) nvgBeginFrameVk(vg, cmd, frame);
         nvgBeginFrame(vg, (float)winWidth, (float)winHeight, pxRatio);
-        renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
-        if (!testRequested) {
+        if (blurTest)
+            nvgBlurSelfTestDraw(vg, &blurSelfTest, pxRatio);
+        else
+            renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, &data);
+        if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, &fps);
             renderGraph(vg, 5 + 200 + 5, 5, &cpuGraph);
             if (gpuTimer.supported) renderGraph(vg, 5 + 200 + 5 + 200 + 5, 5, &gpuGraph);
@@ -825,7 +844,22 @@ int main(int argc, char** argv)
         res = vkQueuePresentKHR(app.queue, &pi);
         if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) swapchainOk = 0;
 
-        if (captureTest || captureKey) {
+        if (captureBlur) {
+            char msg[256] = "";
+            int ok = capture && blurSelfTestOk;
+            if (ok) {
+                unsigned char* px;
+                vkWaitForFences(app.device, 1, &app.fences[frame], VK_TRUE, UINT64_MAX);
+                px = readbackPixels(&app);
+                ok = px != NULL && blurSelfTestVerify(px, (int)app.extent.width, (int)app.extent.height, 1, msg, sizeof(msg));
+                free(px);
+            } else if (!capture) {
+                snprintf(msg, sizeof(msg), "swapchain images cannot be read back on this device");
+            }
+            printf(ok ? "blur self-test: PASS (%s)\n" : "blur self-test: FAIL: %s\n", msg);
+            success = ok;
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+        } else if (captureTest || captureKey) {
             int ok = capture;
             char fileName[64] = "dump.png";
             if (captureTest) {
@@ -855,10 +889,11 @@ int main(int argc, char** argv)
     }
 
     vkDeviceWaitIdle(app.device);
+    if (blurTest) nvgBlurSelfTestFree(vg, &blurSelfTest);
     freeDemoData(vg, &data);
     nvgDeleteVk(vg);
 
-    if (testRequested) {
+    if (testRequested || blurTest) {
         printf(success ? "Test passed!\n" : "Test failed!\n");
     } else {
         printf("Average Frame Time: %.2f ms\n", getGraphAverage(&fps) * 1000.0f);

@@ -62,7 +62,7 @@ list(APPEND HDRS
 )
 
 install(FILES ${HDRS} DESTINATION include/${PROJECT_NAME}/)
-install(FILES "${NVG_SRC_DIR}/shaders/nanovg_vk_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_frag.spv.inc" DESTINATION include/${PROJECT_NAME}/shaders/)
+install(FILES "${NVG_SRC_DIR}/shaders/nanovg_vk_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_frag.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_blur_vert.spv.inc" "${NVG_SRC_DIR}/shaders/nanovg_vk_blur_frag.spv.inc" DESTINATION include/${PROJECT_NAME}/shaders/)
 
 add_library(${PROJECT_NAME} ${SRCS})
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
@@ -311,6 +311,8 @@ if(NANOVG_BUILD_VULKAN)
 		add_custom_target(nanovg_vk_shaders
 			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_vert.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk.vert"
 			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_frag.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk.frag"
+			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_blur_vert.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk_blur.vert"
+			COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 -x -o "${NVG_SHADER_DIR}/nanovg_vk_blur_frag.spv.inc" "${NVG_SHADER_DIR}/nanovg_vk_blur.frag"
 			DEPENDS glslang-standalone
 			COMMENT "Compiling NanoVG Vulkan shaders to SPIR-V with external/glslang"
 			VERBATIM)

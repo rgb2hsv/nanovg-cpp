@@ -44,6 +44,7 @@
 #define NANOVG_VK_IMPLEMENTATION
 #include "nanovg_vk.hpp"
 #include "demo.hpp"
+#include "blur_selftest_vg.hpp"
 #include "perf.hpp"
 
 namespace
@@ -630,8 +631,11 @@ int main(int argc, char** argv)
     double prevt = 0, cpuTime = 0;
     int testCount = 0;
     bool testRequested = false;
+    bool blurTest = false;  // --blur-test: blur self-test (see blur_selftest.h) on the first frame, then exit
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--test")) {
+        if (!strcmp(argv[i], "--blur-test")) {
+            blurTest = true;
+        } else if (!strcmp(argv[i], "--test")) {
             if (i + 1 >= argc || !parseTestCount(argv[i + 1], &testCount)) {
                 printf("Invalid --test N value.\n");
                 return -1;
@@ -702,6 +706,8 @@ int main(int argc, char** argv)
     }
 
     if (testRequested && testCount == 0) nvgwin_set_should_close(window, 1);
+    BlurSelfTest blurSelfTest;
+    bool blurSelfTestOk = false;
 
     initGPUTimer(&gpuTimer);
 
@@ -753,7 +759,8 @@ int main(int argc, char** argv)
         }
         const float pxRatio = (float)app.extent.width / (float)winWidth;
 
-        const bool captureTest = testRemaining > 0 && frameCounter % sampleRate == 0;
+        const bool captureBlur = blurTest && frameCounter == 0;
+        const bool captureTest = captureBlur || (testRemaining > 0 && frameCounter % sampleRate == 0);
         const bool captureKey = screenshot && !testRequested;
         const bool capture = (captureTest || captureKey) && app.canReadback && ensureReadback(app, VkDeviceSize(app.extent.width) * app.extent.height * 4);
 
@@ -763,8 +770,17 @@ int main(int argc, char** argv)
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
 
+        if (captureBlur) {
+            // Blurs are recorded into the frame's command buffer, so they must come after beginFrameVk and outside
+            // the render pass.
+            nvg::beginFrameVk(vg, cmd, frame);
+            blurSelfTestOk = blurSelfTestCreate(vg, blurSelfTest);
+        }
+
         VkClearValue clears[2]{};
-        if (premult) {
+        if (blurTest) {
+            clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        } else if (premult) {
             clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
         } else {
             clears[0].color = {{0.3f, 0.3f, 0.32f, 1.0f}};
@@ -778,10 +794,13 @@ int main(int argc, char** argv)
         rpbi.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-        nvg::beginFrameVk(vg, cmd, frame);
+        if (!captureBlur) nvg::beginFrameVk(vg, cmd, frame);
         vg.beginFrame((float)winWidth, (float)winHeight, pxRatio);
-        renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, data);
-        if (!testRequested) {
+        if (blurTest)
+            blurSelfTestDraw(vg, blurSelfTest, pxRatio);
+        else
+            renderDemo(vg, (float)mx, (float)my, (float)winWidth, (float)winHeight, (float)t, blowup, data);
+        if (!testRequested && !blurTest) {
             renderGraph(vg, 5, 5, fps);
             renderGraph(vg, 5 + 200 + 5, 5, cpuGraph);
             if (gpuTimer.supported) renderGraph(vg, 5 + 200 + 5 + 200 + 5, 5, gpuGraph);
@@ -820,7 +839,20 @@ int main(int argc, char** argv)
         VkResult pres = vkQueuePresentKHR(app.queue, &pi);
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchainOk = false;
 
-        if (captureTest || captureKey) {
+        if (captureBlur) {
+            char msg[256] = "";
+            bool ok = capture && blurSelfTestOk;
+            if (ok) {
+                vkWaitForFences(app.device, 1, &app.fences[frame], VK_TRUE, UINT64_MAX);
+                std::vector<unsigned char> px = readbackPixels(app);
+                ok = blurSelfTestVerify(px.data(), (int)app.extent.width, (int)app.extent.height, 1, msg, sizeof(msg)) != 0;
+            } else if (!capture) {
+                snprintf(msg, sizeof(msg), "swapchain images cannot be read back on this device");
+            }
+            printf(ok ? "blur self-test: PASS (%s)\n" : "blur self-test: FAIL: %s\n", msg);
+            success = ok;
+            nvgwin_set_should_close(window, 1);
+        } else if (captureTest || captureKey) {
             bool ok = capture;
             std::string fileName = "dump.png";
             if (captureTest) {
@@ -850,10 +882,11 @@ int main(int argc, char** argv)
     }
 
     vkDeviceWaitIdle(app.device);
+    if (blurTest) blurSelfTestFree(vg, blurSelfTest);
     freeDemoData(vg, data);
     nvg::deleteVk(vgOwner);
 
-    if (!testRequested) {
+    if (!testRequested && !blurTest) {
         printf("Average Frame Time: %.2f ms\n", getGraphAverage(fps) * 1000.0f);
         printf("          CPU Time: %.2f ms\n", getGraphAverage(cpuGraph) * 1000.0f);
     } else {
