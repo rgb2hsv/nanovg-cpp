@@ -103,6 +103,18 @@ inline constexpr int operator&(int a, ImageFlagsGl b) noexcept
 #include <cstdlib>
 #include <cstring>
 #include "nanovg.hpp"
+#include "nanovg_blur.h"
+
+// Image blur (Params::renderBlurImage) renders into textures, so it needs framebuffer objects: core in GL3 and
+// GLES, and on GL2 only where nanovg_gl_utils.hpp also assumes them (Apple).
+#if defined(NANOVG_GL3) || defined(NANOVG_GLES2) || defined(NANOVG_GLES3)
+#define NANOVG_GL_BLUR 1
+#elif defined(NANOVG_GL2) && defined(__APPLE__)
+#include <OpenGL/glext.h>
+#define NANOVG_GL_BLUR 1
+#else
+#define NANOVG_GL_BLUR 0
+#endif
 
 namespace nvg
 {
@@ -276,6 +288,24 @@ struct GLContext {
 #endif
 
     int dummyTex;
+
+#if NANOVG_GL_BLUR
+    // Image blur: one program for every step kind, an FBO, a full-screen triangle and cached scratch targets.
+    enum { BlurLocTex, BlurLocTexel, BlurLocMode, BlurLocNtaps, BlurLocCenter, BlurLocTaps, BlurLocKawase, BlurLocPremulIn, BlurLocUnpremulOut, BlurLocCount };
+    struct BlurScratch {
+        GLuint tex;
+        int slot, w, h;
+        unsigned int lastUse;
+    };
+    GLuint blurProg, blurVert, blurFrag, blurFbo, blurVbo;
+#if defined NANOVG_GL3
+    GLuint blurVao;
+#endif
+    GLint blurLoc[BlurLocCount];
+    BlurScratch blurScratch[8];
+    unsigned int blurUse;
+    int blurFailed;  // the blur program did not compile; stop trying
+#endif
 };
 typedef struct GLContext GLContext;
 
@@ -1809,11 +1839,318 @@ error:
     if (gl->ncalls > 0) gl->ncalls--;
 }
 
+#if NANOVG_GL_BLUR
+static int glnvg__blurCreateProgram(GLContext* gl)
+{
+    static const char* header =
+#if defined NANOVG_GL2
+        "#define NANOVG_GL2 1\n";
+#elif defined NANOVG_GL3
+        "#version 150 core\n#define NANOVG_GL3 1\n";
+#elif defined NANOVG_GLES2
+        "#version 100\n#define NANOVG_GL2 1\n";
+#elif defined NANOVG_GLES3
+        "#version 300 es\n#define NANOVG_GL3 1\n";
+#endif
+    static const char* vert = R"NVG(
+#ifdef NANOVG_GL3
+in vec2 vertex;
+out vec2 uv;
+#else
+attribute vec2 vertex;
+varying vec2 uv;
+#endif
+void main(void) {
+	uv = vertex * 0.5 + 0.5;
+	gl_Position = vec4(vertex, 0.0, 1.0);
+}
+)NVG";
+    // Must match the Vulkan blur shader (shaders/nanovg_vk_blur.frag) and the step semantics in nanovg_blur.h.
+    static const char* frag = R"NVG(
+#ifdef GL_ES
+#if defined(GL_FRAGMENT_PRECISION_HIGH) || defined(NANOVG_GL3)
+precision highp float;
+#else
+precision mediump float;
+#endif
+#endif
+#ifdef NANOVG_GL3
+in vec2 uv;
+out vec4 outColor;
+#define texture2D texture
+#else
+varying vec2 uv;
+#endif
+uniform sampler2D tex;
+uniform vec2 texel;     // 1 / size of the texture read
+uniform int mode;       // 0 copy, 1 linear horizontal, 2 linear vertical, 3 Kawase
+uniform int ntaps;
+uniform float center;
+uniform vec4 taps[16];  // x: offset in texels, y: weight of each of +offset and -offset
+uniform float kawase;
+uniform int premulIn;
+uniform int unpremulOut;
+
+vec4 fetch(vec2 p) {
+	vec4 c = texture2D(tex, p);
+	if (premulIn == 1) c.rgb *= c.a;
+	return c;
+}
+
+void main(void) {
+	vec4 c;
+	if (mode == 0) {
+		c = fetch(uv);
+	} else if (mode == 3) {
+		vec2 o = kawase * texel;
+		c = 0.25 * (fetch(uv + vec2(o.x, o.y)) + fetch(uv + vec2(-o.x, o.y)) + fetch(uv + vec2(o.x, -o.y)) + fetch(uv + vec2(-o.x, -o.y)));
+	} else {
+		vec2 d = mode == 1 ? vec2(texel.x, 0.0) : vec2(0.0, texel.y);
+		c = center * fetch(uv);
+		for (int i = 0; i < 16; i++) {
+			if (i >= ntaps) break;
+			c += taps[i].y * (fetch(uv + d * taps[i].x) + fetch(uv - d * taps[i].x));
+		}
+	}
+	if (unpremulOut == 1) c.rgb = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+#ifdef NANOVG_GL3
+	outColor = c;
+#else
+	gl_FragColor = c;
+#endif
+}
+)NVG";
+    GlShader sh;
+    if (!glnvg__createShader(&sh, "blur", header, NULL, vert, frag)) return 0;
+    gl->blurProg = sh.prog;
+    gl->blurVert = sh.vert;
+    gl->blurFrag = sh.frag;
+    static const char* names[GLContext::BlurLocCount] = {"tex", "texel", "mode", "ntaps", "center", "taps", "kawase", "premulIn", "unpremulOut"};
+    for (int i = 0; i < GLContext::BlurLocCount; i++) gl->blurLoc[i] = glGetUniformLocation(gl->blurProg, names[i]);
+
+    static const float tri[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    glGenBuffers(1, &gl->blurVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, gl->blurVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(tri), tri, GL_STATIC_DRAW);
+#if defined NANOVG_GL3
+    glGenVertexArrays(1, &gl->blurVao);
+    glBindVertexArray(gl->blurVao);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const GLvoid*)0);
+#endif
+    glGenFramebuffers(1, &gl->blurFbo);
+    return 1;
+}
+
+// A scratch render target for step endpoint `slot` at w x h, reused across calls (least recently used is
+// replaced when the cache is full).
+static GLuint glnvg__blurScratch(GLContext* gl, int slot, int w, int h)
+{
+    GLContext::BlurScratch* best = &gl->blurScratch[0];
+    for (GLContext::BlurScratch& s : gl->blurScratch) {
+        if (s.tex != 0 && s.slot == slot && s.w == w && s.h == h) {
+            s.lastUse = ++gl->blurUse;
+            return s.tex;
+        }
+        if (s.tex == 0 || (best->tex != 0 && s.lastUse < best->lastUse)) best = &s;
+    }
+    if (best->tex == 0) glGenTextures(1, &best->tex);
+    glBindTexture(GL_TEXTURE_2D, best->tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    best->slot = slot;
+    best->w = w;
+    best->h = h;
+    best->lastUse = ++gl->blurUse;
+    return best->tex;
+}
+
+static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes)
+{
+    GLContext* gl = (GLContext*)uptr;
+    GlTexture* srcTex = glnvg__findTexture(gl, src);
+    GlTexture* dstTex = glnvg__findTexture(gl, dst);
+    if (srcTex == NULL || dstTex == NULL || dstTex->type != static_cast<int>(Texture::Rgba)) return 0;
+    if (gl->blurFailed) return 0;
+
+    NVGblurPlan plan;
+    const float sx = radius * (float)dstTex->width / (float)srcTex->width;
+    const float sy = radius * (float)dstTex->height / (float)srcTex->height;
+    if (!nvg__blurMakePlan(type, sx, sy, passes, &plan)) return 0;
+    NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+    const int srcPremul = (srcTex->flags & ImageFlags::Premultiplied) != 0 || srcTex->type != static_cast<int>(Texture::Rgba);
+    const int nsteps = nvg__blurMakeSteps(&plan, srcTex->width, srcTex->height, dstTex->width, dstTex->height, srcPremul, (dstTex->flags & ImageFlags::Premultiplied) != 0, src == dst, steps);
+    if (nsteps == 0) return src == dst && plan.npasses == 0 ? 1 : 0;
+
+    // Save the state the passes touch.
+    GLint prevFbo, prevProgram, prevActive, prevTex, prevArray, prevViewport[4], srcMin, srcMag, srcWrapS, srcWrapT;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArray);
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
+#if defined NANOVG_GL3
+    GLint prevVao;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+#else
+    GLint prevAttrib0;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prevAttrib0);
+#endif
+    const GLenum caps[] = {GL_BLEND, GL_SCISSOR_TEST, GL_STENCIL_TEST, GL_DEPTH_TEST, GL_CULL_FACE};
+    GLboolean capOn[5];
+    for (int i = 0; i < 5; i++) {
+        capOn[i] = glIsEnabled(caps[i]);
+        glDisable(caps[i]);
+    }
+    GLboolean colorMask[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    int ok = 1;
+    if (gl->blurProg == 0 && !glnvg__blurCreateProgram(gl)) {
+        gl->blurFailed = 1;
+        ok = 0;
+    }
+    if (ok) {
+        // Sample src with clamped, linear filtering whatever its own flags say; restored below.
+        glBindTexture(GL_TEXTURE_2D, srcTex->tex);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &srcMin);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &srcMag);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &srcWrapS);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &srcWrapT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        glUseProgram(gl->blurProg);
+        glUniform1i(gl->blurLoc[GLContext::BlurLocTex], 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, gl->blurFbo);
+        glBindBuffer(GL_ARRAY_BUFFER, gl->blurVbo);
+#if defined NANOVG_GL3
+        glBindVertexArray(gl->blurVao);
+#else
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (const GLvoid*)0);
+#endif
+        GLuint slotTex[2] = {0, 0};
+        int slotW[2] = {0, 0}, slotH[2] = {0, 0};
+        for (int i = 0; i < nsteps && ok; i++) {
+            const NVGblurStep& st = steps[i];
+            GLuint fromTex;
+            int fromW, fromH;
+            if (st.from == NVG_BLUR_IMG_SRC) {
+                fromTex = srcTex->tex;
+                fromW = srcTex->width;
+                fromH = srcTex->height;
+            } else {
+                fromTex = slotTex[st.from];
+                fromW = slotW[st.from];
+                fromH = slotH[st.from];
+            }
+            GLuint toTex;
+            if (st.to == NVG_BLUR_IMG_DST) {
+                toTex = dstTex->tex;
+            } else {
+                toTex = glnvg__blurScratch(gl, st.to, st.w, st.h);
+                slotTex[st.to] = toTex;
+                slotW[st.to] = st.w;
+                slotH[st.to] = st.h;
+            }
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, toTex, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                ok = 0;
+                break;
+            }
+            glViewport(0, 0, st.w, st.h);
+            glBindTexture(GL_TEXTURE_2D, fromTex);
+            glUniform2f(gl->blurLoc[GLContext::BlurLocTexel], 1.0f / (float)fromW, 1.0f / (float)fromH);
+            glUniform1i(gl->blurLoc[GLContext::BlurLocPremulIn], st.premulIn);
+            glUniform1i(gl->blurLoc[GLContext::BlurLocUnpremulOut], st.unpremulOut);
+            if (st.pass < 0) {
+                glUniform1i(gl->blurLoc[GLContext::BlurLocMode], 0);
+            } else {
+                const NVGblurPass& p = plan.passes[st.pass];
+                if (p.kind == NVG_BLURPASS_KAWASE) {
+                    glUniform1i(gl->blurLoc[GLContext::BlurLocMode], 3);
+                    glUniform1f(gl->blurLoc[GLContext::BlurLocKawase], p.kawase);
+                } else {
+                    float taps[NVG_BLUR_MAX_TAPS * 4] = {};
+                    for (int t = 0; t < p.ntaps; t++) {
+                        taps[t * 4 + 0] = p.offsets[t];
+                        taps[t * 4 + 1] = p.weights[t];
+                    }
+                    glUniform1i(gl->blurLoc[GLContext::BlurLocMode], p.kind == NVG_BLURPASS_LINEAR_H ? 1 : 2);
+                    glUniform1i(gl->blurLoc[GLContext::BlurLocNtaps], p.ntaps);
+                    glUniform1f(gl->blurLoc[GLContext::BlurLocCenter], p.center);
+                    glUniform4fv(gl->blurLoc[GLContext::BlurLocTaps], NVG_BLUR_MAX_TAPS, taps);
+                }
+            }
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+
+        glBindTexture(GL_TEXTURE_2D, srcTex->tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, srcMin);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, srcMag);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, srcWrapS);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, srcWrapT);
+#if !defined(NANOVG_GL2)
+        if (ok && (dstTex->flags & ImageFlags::GenerateMipmaps)) {
+            glBindTexture(GL_TEXTURE_2D, dstTex->tex);
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+#endif
+    }
+
+    // Restore.
+#if defined NANOVG_GL3
+    glBindVertexArray(prevVao);
+#else
+    if (!prevAttrib0) glDisableVertexAttribArray(0);
+#endif
+    glBindBuffer(GL_ARRAY_BUFFER, prevArray);
+    glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+    glUseProgram(prevProgram);
+    glBindTexture(GL_TEXTURE_2D, prevTex);
+    glActiveTexture(prevActive);
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+    for (int i = 0; i < 5; i++)
+        if (capOn[i]) glEnable(caps[i]);
+#if NANOVG_GL_USE_STATE_FILTER
+    gl->boundTexture = prevTex;
+#endif
+    glnvg__checkError(gl, "blur image");
+    return ok;
+}
+#endif  // NANOVG_GL_BLUR
+
 static void glnvg__renderDelete(void* uptr)
 {
     GLContext* gl = (GLContext*)uptr;
     int i;
     if (gl == NULL) return;
+
+#if NANOVG_GL_BLUR
+    if (gl->blurProg != 0) {
+        glDeleteProgram(gl->blurProg);
+        glDeleteShader(gl->blurVert);
+        glDeleteShader(gl->blurFrag);
+        glDeleteBuffers(1, &gl->blurVbo);
+        glDeleteFramebuffers(1, &gl->blurFbo);
+#if defined NANOVG_GL3
+        glDeleteVertexArrays(1, &gl->blurVao);
+#endif
+    }
+    for (GLContext::BlurScratch& sc : gl->blurScratch)
+        if (sc.tex != 0) glDeleteTextures(1, &sc.tex);
+#endif
 
     glnvg__deleteShader(&gl->shader);
 
@@ -1860,6 +2197,9 @@ std::unique_ptr<Context> createGL(int flags)
     params.renderShape = glnvg__renderShape;
     params.renderMaskedPaint = glnvg__renderMaskedPaint;
     params.renderStrokeEffect = glnvg__renderStrokeEffect;
+#if NANOVG_GL_BLUR
+    params.renderBlurImage = glnvg__renderBlurImage;
+#endif
     params.renderDelete = glnvg__renderDelete;
     params.userPtr = gl;
     params.edgeAntiAlias = flags & CreateFlags::Antialias ? 1 : 0;

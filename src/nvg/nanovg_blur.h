@@ -288,6 +288,13 @@ NVG_BLUR_INLINE int nvg__blurMakeSteps(const NVGblurPlan* plan, int srcW, int sr
     if (workH < 1) workH = 1;
 
     if (plan->npasses > 0 || curW != dstW || curH != dstH) {
+        if (!srcPremul) {
+            /* Premultiplying after a bilinear fetch would still mix in the color of transparent texels, so a
+               source that is not premultiplied gets a texel-exact premultiplying copy at its own size first. */
+            nvg__blurPushStep(steps, &n, from, slot, curW, curH, -1);
+            from = slot;
+            slot ^= 1;
+        }
         /* Halve towards the working size so no bilinear fetch skips texels, then resample to it exactly. */
         while (curW >= 2 * workW || curH >= 2 * workH) {
             if (curW >= 2 * workW) curW /= 2;

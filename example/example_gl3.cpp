@@ -41,6 +41,8 @@
 #include "nanovg_gl.hpp"
 #include "demo.hpp"
 #include "perf.hpp"
+#include "blur_selftest_vg.hpp"
+#include <vector>
 
 void errorcb(int error, const char* desc)
 {
@@ -50,6 +52,71 @@ void errorcb(int error, const char* desc)
 int blowup = 0;
 int screenshot = 0;
 int premult = 0;
+
+// --blur-test: blurs known sources, checks that blurImage leaves the GL state alone, draws the results, reads the
+// framebuffer back and measures the blur (see blur_selftest.h). Returns the process exit code.
+static int runBlurSelfTest(nvg::Context& vg, NvgWindow* window)
+{
+    struct GlState {
+        GLint fbo, program, activeTexture, texture, vao, viewport[4];
+        GLboolean blend, scissor, stencil;
+        bool operator==(const GlState& o) const
+        {
+            return fbo == o.fbo && program == o.program && activeTexture == o.activeTexture && texture == o.texture && vao == o.vao && viewport[0] == o.viewport[0] &&
+                   viewport[1] == o.viewport[1] && viewport[2] == o.viewport[2] && viewport[3] == o.viewport[3] && blend == o.blend && scissor == o.scissor && stencil == o.stencil;
+        }
+    };
+    auto query = [] {
+        GlState s{};
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.fbo);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &s.program);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &s.activeTexture);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.texture);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &s.vao);
+        glGetIntegerv(GL_VIEWPORT, s.viewport);
+        s.blend = glIsEnabled(GL_BLEND);
+        s.scissor = glIsEnabled(GL_SCISSOR_TEST);
+        s.stencil = glIsEnabled(GL_STENCIL_TEST);
+        return s;
+    };
+    int winWidth, winHeight, fbWidth, fbHeight;
+    nvgwin_get_window_size(window, &winWidth, &winHeight);
+    nvgwin_get_framebuffer_size(window, &fbWidth, &fbHeight);
+    const float pxRatio = (float)fbWidth / (float)winWidth;
+
+    // Distinctive app state that the blur must preserve.
+    glViewport(3, 5, fbWidth - 7, fbHeight - 9);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, fbWidth, fbHeight);
+    const GlState before = query();
+    BlurSelfTest t;
+    bool ok = blurSelfTestCreate(vg, t);
+    const GlState after = query();
+    if (!(before == after)) {
+        printf("blur self-test: blurImage changed the GL state\n");
+        ok = false;
+    }
+    glDisable(GL_SCISSOR_TEST);
+
+    glViewport(0, 0, fbWidth, fbHeight);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    vg.beginFrame((float)winWidth, (float)winHeight, pxRatio);
+    blurSelfTestDraw(vg, t, pxRatio);
+    vg.endFrame();
+    std::vector<unsigned char> pixels((size_t)fbWidth * fbHeight * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, fbWidth, fbHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    blurSelfTestFree(vg, t);
+
+    char msg[256];
+    if (ok && blurSelfTestVerify(pixels.data(), fbWidth, fbHeight, 0, msg, sizeof(msg))) {
+        printf("blur self-test: PASS (%s)\n", msg);
+        return 0;
+    }
+    if (ok) printf("blur self-test: FAIL: %s\n", msg);
+    return 1;
+}
 
 static void key(NvgWindow* window, int key, int scancode, int action, int mods, void* user)
 {
@@ -71,8 +138,11 @@ int main(int argc, char** argv)
     double prevt = 0, cpuTime = 0;
     int testCount = 0;
     bool testRequested = false;
+    bool blurTest = false;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--test")) {
+        if (!strcmp(argv[i], "--blur-test")) {
+            blurTest = true;
+        } else if (!strcmp(argv[i], "--test")) {
             if (i + 1 >= argc) {
                 printf("Missing value for --test N.\n");
                 return -1;
@@ -143,6 +213,14 @@ int main(int argc, char** argv)
         return -1;
     }
     nvg::Context& vg = *vgOwner;
+
+    if (blurTest) {
+        const int code = runBlurSelfTest(vg, window);
+        nvg::deleteGL(vgOwner);
+        nvgwin_destroy(window);
+        nvgwin_shutdown();
+        return code;
+    }
 
     if (loadDemoData(vg, data) == -1) {
         printf("Could not load demo data.\n");

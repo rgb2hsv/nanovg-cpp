@@ -199,8 +199,25 @@ static void stepsDownsampleSizes()
     for (; i < n; ++i) CHECK(steps[i].w == 32 && steps[i].h == 32);
 }
 
+// Premultiplying after a bilinear fetch still mixes in the color of transparent texels, so a source that is not
+// premultiplied must be premultiplied by a texel-exact copy at its own size before any filtering.
+static void stepsPremultiplyFirstAtSourceSize()
+{
+    for (int type = 0; type < 3; ++type) {
+        NVGblurPlan plan;
+        CHECK(nvg__blurMakePlan(type, 3.0f, 3.0f, 0, &plan) == 1);
+        NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+        const int n = nvg__blurMakeSteps(&plan, 256, 128, 32, 32, 0, 1, 0, steps);
+        checkChain(steps, n, 0, 1);
+        CHECK(n >= 2);
+        CHECK(steps[0].pass == -1 && steps[0].premulIn == 1 && steps[0].w == 256 && steps[0].h == 128);
+        CHECK(steps[0].to >= 0);
+    }
+}
+
 int main()
 {
+    stepsPremultiplyFirstAtSourceSize();
     gaussianVarianceMatches();
     gaussianLargeSigmaDownsamples();
     boxVarianceMatches();
