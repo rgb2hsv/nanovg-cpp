@@ -30,6 +30,14 @@ static int map_sdl_key_to_nvg(SDL_Keycode k)
             return NVG_KEY_S;
         case SDLK_P:
             return NVG_KEY_P;
+        case SDLK_B:
+            return NVG_KEY_B;
+        case SDLK_F:
+            return NVG_KEY_F;
+        case SDLK_LEFTBRACKET:
+            return NVG_KEY_LEFT_BRACKET;
+        case SDLK_RIGHTBRACKET:
+            return NVG_KEY_RIGHT_BRACKET;
         default:
             return -1;
     }

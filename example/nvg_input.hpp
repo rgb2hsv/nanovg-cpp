@@ -4,6 +4,10 @@
 #define NVG_KEY_SPACE 32
 #define NVG_KEY_S 83
 #define NVG_KEY_P 80
+#define NVG_KEY_B 66
+#define NVG_KEY_F 70
+#define NVG_KEY_LEFT_BRACKET 91
+#define NVG_KEY_RIGHT_BRACKET 93
 #define NVG_KEY_ESCAPE 256
 #define NVG_PRESS 1
 #define NVG_RELEASE 0
