@@ -527,8 +527,9 @@ public:
     // whatever its Flipy flag), whose alpha is the fraction of params.radius at that pixel (transparent =
     // sharp, opaque = the full radius; RGB is ignored). For depth of field (sharp around a focus area) and
     // panels whose blur fades in from their edges. In-between amounts blend blurs computed at radii an
-    // octave apart, so they look like in-between blurs; the cost is about that of two to three uniform
-    // blurs. Kawase derives its passes from the radius. Also returns false for an image paint or a
+    // octave apart, so they look like in-between blurs. Each of those blurs (one per octave up to the radius
+    // in dst pixels, at most 8, plus the sharp copy) is computed from src, so it costs several uniform blurs:
+    // refresh it only when the gradient or the content moves. Kawase derives its passes from the radius. Also returns false for an image paint or a
     // transform without an inverse.
     bool blurImage(int src, int dst, const BlurParams& params, const Paint& amount);
     // An image pattern covering the whole frame, (0, 0) to the beginFrame() window size, in screen space
