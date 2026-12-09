@@ -40,6 +40,7 @@ with SPIR-V precompiled through `external/glslang`, CMake + CTest.
 3. **Blurring into a smaller dst**: the result must look as blurry relative to the content as a full-size blur, with sigma scaled. Covered by a self-test cell (Task 3) and a planner test (Task 1).
 4. **GL state leakage**: drawing with NanoVG or the app's own GL right after `blurImage` must be unaffected. The GL self-test compares state before and after (Task 3; Task 4 does the same for stable GL).
 5. **Huge radius**: `radius` 100 on a 64 px image must neither exceed the tap budget nor crash, and the result must be a near-flat average. Planner test (Task 1) and a self-test cell (Task 3).
+6. **Reusing a kept blurred image across frames**: writing `dst` on a refresh while an earlier in-flight frame still samples it must not tear or trip validation. Covered by Task 8's validation run.
 
 ---
 
@@ -278,10 +279,13 @@ Decisions for this backend:
 
 **Files:** Modify `example/example_fbo.cpp`, `example/stable/example_fbo.c`.
 
-Each frame: render the existing animated pattern plus `renderDemo` content into a window-sized `nvgluCreateFramebuffer`. Blur it into a half-size image created with `Flipy | Premultiplied`, using the type cycled by key `B` (default Gaussian, radius 12). Then draw the FBO image full-screen and three rounded frosted panels: `backdropPattern(blurred, 1)` fill, a 25% white tint, and a label with the current type. Recreate both images on resize.
+The blurred image is kept between refreshes. A refresh is due when `blurInterval` seconds have passed since the last one; `blurInterval` defaults to 0.2 (5 per second), can be set with `--blur-interval S` (0 = every frame), and keys `[` / `]` halve or double it. On refresh frames only, render the existing animated pattern plus the `renderDemo` content into a window-sized `nvgluCreateFramebuffer`, then blur it into a half-size image created with `Flipy | Premultiplied`, using the type cycled by key `B` (default Gaussian, radius 12). Every frame, draw the live content directly to the window, then three rounded frosted panels: a `backdropPattern(blurred, 1)` fill, a 25% white tint, and a label with the current type, the interval, and how many blurs ran in the last second. Recreate both images and force a refresh on resize or a type change.
 
 - [ ] **Step 1: Implement** in both files.
-- [ ] **Step 2: Run** `./example_fbo` and `./example_stable_fbo`. Check by screenshot (key `S` in the C++ example writes `dump.png`) that panels are blurred, aligned with the content behind them, and not flipped, and that `B` cycles the type.
+- [ ] **Step 2: Run** `./example_fbo` and `./example_stable_fbo`. Check by screenshot (key `S` in the C++ example writes `dump.png`):
+  - panels are blurred, aligned with the content behind them, and not flipped
+  - `B` cycles the type
+  - the label shows about 5 blurs per second at the default interval, and one per frame with `--blur-interval 0`
 - [ ] **Step 3: Commit** `Show per-frame frosted glass in the FBO examples`.
 
 ### Task 8: Per-frame frosted glass on Vulkan (`example_vk --frosted`)
@@ -291,14 +295,17 @@ Each frame: render the existing animated pattern plus `renderDemo` content into 
 Add an offscreen color image (swapchain format, `COLOR_ATTACHMENT | SAMPLED`) and a stencil image (the app's stencil format). Add a second render pass with the same attachments whose color `finalLayout` is `SHADER_READ_ONLY_OPTIMAL`; it is compatible with NanoVG's pass. Wrap the color view with `createImageFromHandleVk(…, SHADER_READ_ONLY_OPTIMAL, …)`, and create a half-size `Premultiplied` blur dst. With `--frosted` (toggled by key `F`), each frame records into one command buffer:
 
 1. `beginFrameVk`
-2. The offscreen pass, containing `beginFrame`/`renderDemo`/`endFrame`
-3. `blurImage(backdrop, blurred, {type, 12})`
-4. The main pass, containing a full-screen `drawImageRect(backdrop)` and the same three frosted panels as Task 7
+2. Refresh frames only (same interval rule, flag and keys as Task 7): the offscreen pass, containing `beginFrame`/`renderDemo`/`endFrame`, followed by `blurImage(backdrop, blurred, {type, 12})`
+3. The main pass, containing the live `renderDemo` content and the same three frosted panels as Task 7, drawn over the kept `blurred` image
 
-Recreate the images on swapchain resize. Without `--frosted`, the output is unchanged, so `--test` is unaffected.
+Recreate the images and force a refresh on swapchain resize. Without `--frosted`, the output is unchanged, so `--test` is unaffected.
 
 - [ ] **Step 1: Implement** in both files.
-- [ ] **Step 2: Run** `./example_vk --frosted` with validation layers on, if installed (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`). Check there are no validation errors, the panels show the live animated content blurred, and resize works.
+- [ ] **Step 2: Run** `./example_vk --frosted` with validation layers on, if installed (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`). Run it at the default interval and again with `--blur-interval 0`. Check:
+  - there are no validation errors, including on frames where a refresh writes `blurred` while the previous frame in flight still samples it
+  - the panels show the animated content blurred
+  - about 5 blurs per second at the default interval
+  - resize works
 - [ ] **Step 3: Run** `./example_gl3 --test 4 && ./example_vk --test 4` → exit 0.
 - [ ] **Step 4: Commit** `Show per-frame frosted glass in the Vulkan examples`.
 
@@ -309,6 +316,7 @@ Recreate the images on swapchain resize. Without `--frosted`, the output is unch
 README additions:
 - A "Blur and frosted glass" section: the API; how `radius` relates across filters, with a cost/quality note per filter; downsampling through a smaller dst; premultiplied output and `Flipy`.
 - The GL and Vulkan frame sequences, and the Vulkan offscreen-target compatibility rule.
+- Keeping the blurred image: it is a normal image that persists until the next `blurImage`. Refresh it at the rate you need (the examples use 5 per second), and skip the offscreen pass on frames in between.
 - The handle-image rule: your app must finish writing it and move it to its registered layout before the blur.
 - `nvgBlurImage` and `nvgBackdropPattern` in the stable C API list.
 - `--blur-test` in "Headless check".

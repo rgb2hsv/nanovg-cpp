@@ -57,6 +57,13 @@ passes, iterated box).
 - Filters: Gaussian, Kawase, box (user's request).
 - Sources: images from data and framebuffer images (user's request).
 - Per-frame frosted glass with a NanoVG-drawn backdrop works on Vulkan too, in this change (user's decision).
+- **The blurred image is kept, not recomputed per draw (user's decision).** `dst` is an ordinary persistent image:
+  drawing it (any number of panels, any number of frames) never re-runs the blur. The blur runs only when the app
+  calls `blurImage`, so the app chooses the refresh rate, e.g. 5 times per second. The examples refresh at a
+  configurable interval (default 0.2 s, 0 = every frame) and, on frames between refreshes, skip both the
+  offscreen backdrop pass and the blur: the main pass draws the live content directly and the panels reuse the
+  last blurred image. *(Reading "every 5 fps" as 5 refreshes per second; the interval makes either reading a
+  one-number change.)* No library-side timer or cache object: refresh timing is app policy. *(My call.)*
 
 ## Design
 
@@ -175,13 +182,17 @@ NVGpaint nvgBackdropPattern(NVGcontext* ctx, int image, float alpha);
   so the screenshot test stays deterministic and needs no per-frame hook. On backends without blur support
   (`blurImage` returns false, e.g. GL2 off Apple) the tile shows the unblurred photo in the same layout, with a
   "blur not supported" caption, so layout never differs between backends. *(Builder check; my call.)*
-- `example_fbo.cpp` (and `stable/example_fbo.c`) exercise the framebuffer path: render the animated content into
-  an FBO, `blurImage` it into a half-size image every frame, draw the FBO image, then frosted panels with
-  `backdropPattern`.
+- `example_fbo.cpp` (and `stable/example_fbo.c`) exercise the framebuffer path: on refresh frames (see the cached
+  blur decision) render the animated content into an FBO and `blurImage` it into a half-size image; every frame,
+  draw the live content, then frosted panels with `backdropPattern` over the kept blurred image.
 - `example_vk.cpp` (and `stable/example_vk.c`) gets an offscreen color + stencil target compatible with its main
   render pass and an option (e.g. `--frosted`, also a key toggle) that runs the per-frame Vulkan sequence above:
   animated backdrop offscreen, blurred at half size, frosted panels over it. Off by default so `--test` screenshots
   stay comparable with GL; `example_fbo` is the GL counterpart.
+
+Reusing a kept `dst` safely: on Vulkan a refresh may write `dst` while an earlier frame still in flight samples
+it; the blur render pass's EXTERNAL→0 dependency (fragment-shader read → color write) orders that on the one
+queue, so no extra fencing is needed. On GL the driver orders it.
 
 ### Docs
 
