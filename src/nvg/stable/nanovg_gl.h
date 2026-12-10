@@ -2122,7 +2122,7 @@ static int glnvg__blurVariable(GLNVGcontext* gl, GLNVGtexture* srcTex, GLNVGtext
     return glnvg__blurRunSteps(gl, srcTex, dstTex, &plan, steps, n, slots, amount, levels);
 }
 
-static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, const NVGblurAmount* amount)
+static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float radius, int passes, int direction, const NVGblurAmount* amount)
 {
     GLNVGcontext* gl = (GLNVGcontext*)uptr;
     GLNVGtexture* srcTex = glnvg__findTexture(gl, src);
@@ -2131,8 +2131,9 @@ static int glnvg__renderBlurImage(void* uptr, int src, int dst, int type, float 
     if (gl->blurFailed) return 0;
 
     NVGblurPlan plan;
-    const float sx = radius * (float)dstTex->width / (float)srcTex->width;
-    const float sy = radius * (float)dstTex->height / (float)srcTex->height;
+    float sx = radius * (float)dstTex->width / (float)srcTex->width;
+    float sy = radius * (float)dstTex->height / (float)srcTex->height;
+    if (!nvg__blurApplyDirection(direction, &type, &sx, &sy)) return 0;
     if (!nvg__blurMakePlan(type, sx, sy, passes, &plan)) return 0;
     // An amount over nothing to blur is a plain copy, as is radius 0 without one.
     const int levels = amount ? nvg__blurVarLevels(sx, sy) : 0;

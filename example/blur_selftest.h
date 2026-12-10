@@ -9,7 +9,7 @@ extern "C" {
 
 // Scene layout in device pixels: cell k is drawn at x = BLUR_SELFTEST_X(k), y = BLUR_SELFTEST_Y, size 64x64
 // (cell 3: its 32x32 result in the top-left corner; cell 7: its 4x4 result scaled up). Background black, opaque.
-#define BLUR_SELFTEST_CELLS 9
+#define BLUR_SELFTEST_CELLS 12
 #define BLUR_SELFTEST_X(k) (8 + 72 * (k))
 #define BLUR_SELFTEST_Y 8
 #define BLUR_SELFTEST_SIZE 64
@@ -21,11 +21,14 @@ extern "C" {
 // 7 Gaussian r=512 of a flat BLUR_SELFTEST_LONG_SIZE^2 source into a 4x4 dst (a long chain of downsampling steps
 // through many scratch targets; the result must stay the flat color), 8 Gaussian r=8 of vertical stripes with
 // an amount: linearGradient from x = BLUR_SELFTEST_VAR_X0 (transparent, sharp) to BLUR_SELFTEST_VAR_X1 (opaque,
-// full radius).
+// full radius), 9 Gaussian r=3 horizontal only, 10 Kawase r=3 vertical only (computed as a Gaussian), 11 Box
+// r=40 horizontal only (a working image reduced along x only: the rows must stay sharp).
 // Sources are 64x64: opaque white top-left quadrant (32x32), transparent black elsewhere; cell 5's transparent
 // texels are (255, 0, 0, 0), stored non-premultiplied. Destinations are premultiplied.
-static const int blurSelfTestType[BLUR_SELFTEST_CELLS] = {0, 1, 2, 0, 2, 0, 0, 0, 0};
-static const float blurSelfTestRadius[BLUR_SELFTEST_CELLS] = {3.0f, 3.0f, 3.0f, 6.0f, 3.0f, 3.0f, 100.0f, 512.0f, 8.0f};
+static const int blurSelfTestType[BLUR_SELFTEST_CELLS] = {0, 1, 2, 0, 2, 0, 0, 0, 0, 0, 1, 2};
+static const float blurSelfTestRadius[BLUR_SELFTEST_CELLS] = {3.0f, 3.0f, 3.0f, 6.0f, 3.0f, 3.0f, 100.0f, 512.0f, 8.0f, 3.0f, 3.0f, 40.0f};
+// 0 both axes, 1 horizontal only, 2 vertical only (nvg::BlurDirection / NVGblurDirection).
+static const int blurSelfTestDirection[BLUR_SELFTEST_CELLS] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1};
 #define BLUR_SELFTEST_VAR_X0 16
 #define BLUR_SELFTEST_VAR_X1 56
 #define BLUR_SELFTEST_LONG_SIZE 1024

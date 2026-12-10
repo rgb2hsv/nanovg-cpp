@@ -43,7 +43,7 @@ Every example shows the demo above and these keys: `Esc` quits, `Space` blows up
 | "blurImage: Gaussian / Kawase / Box" | frosted-glass panels filled with a blurred render of the window | `example_fbo`, `example_vk` | `F`, `--frosted` |
 | "blurImage(amount): depth of field" | depth of field: the whole window blurred by a gradient amount, sharp around the mouse and blurrier with distance | `example_fbo`, `example_vk` | `D`, `--dof` |
 
-`B` cycles the blur filter (Gaussian, Kawase, box) and `[` and `]` halve or double how often the blurs are recomputed (`--blur-interval S`, 0 = every frame). With the panels on, `E` (`--edges`, which also turns the panels on) fades each panel's blur in from its edges, and the panels show how many blur refreshes ran in the last second. See [Blur and frosted glass](#blur-and-frosted-glass) for how they are made.
+`B` cycles the blur filter (Gaussian, Kawase, box), `H` cycles its direction (both axes, horizontal only, vertical only; `--horizontal`, `--vertical`), and `[` and `]` halve or double how often the blurs are recomputed (`--blur-interval S`, 0 = every frame). With the panels on, `E` (`--edges`, which also turns the panels on) fades each panel's blur in from its edges, and the panels show how many blur refreshes ran in the last second. See [Blur and frosted glass](#blur-and-frosted-glass) for how they are made.
 
 Usage
 =====
@@ -283,11 +283,13 @@ The stable C API offers the same calls as `nvgDraw*` / `nvgClear` (see [Stable C
 nvg::BlurParams params;
 params.type = nvg::BlurType::Gaussian;  // or Kawase, Box
 params.radius = 12;                     // strength, in src pixels
+params.direction = nvg::BlurDirection::Both;  // or Horizontal, Vertical
 int blurred = vg.createImageRGBA(w / 2, h / 2, static_cast<int>(nvg::ImageFlags::Premultiplied), nullptr);
 if (!vg.blurImage(src, blurred, params)) { /* no backend support, bad input, or called inside a frame */ }
 ```
 
 - **radius** is the standard deviation of a Gaussian (like CSS `blur()`), and the box and Kawase filters are tuned to spread colors by the same amount, so switching filters keeps the strength. They differ in cost and look. **Gaussian** is the smoothest: two passes with up to 16 bilinear taps per side, run at a halved resolution for each doubling above a radius of about 9. **Kawase** is the cheapest for large radii: passes of 4 taps at growing offsets, a looser approximation of the Gaussian shape. **Box** runs `passes` (3 by default) separable box passes per axis; three are close to a Gaussian, fewer give a squarer falloff. `passes` also lets you fix the Kawase pass count.
+- **direction** limits the blur to one axis: `Horizontal` smears along x and leaves every column sharp, `Vertical` the reverse, for motion blur, light streaks or a backdrop that only softens one way. One axis runs half the passes of both (one Gaussian pass instead of two, `passes` box passes instead of twice that), and when a large radius makes the blur work at a reduced size, it shrinks the image along the blurred axis only, so the other axis keeps its full resolution. Kawase samples diagonally and has no one-axis form, so a one-axis Kawase blur is computed as a Gaussian. It applies to the variable blur below too. In C, `NVGblurParams.direction` takes `NVG_BLUR_BOTH` (0), `NVG_BLUR_HORIZONTAL` or `NVG_BLUR_VERTICAL`; zero-initialize the struct so older code keeps blurring both axes.
 - **Downsampling:** `dst` may be smaller than `src`. The source is resampled to `dst`'s size and the radius scaled to match, so blurring into a half- or quarter-size image is much cheaper and, for a strong blur, looks the same once drawn back at full size.
 - **Colors** are blurred premultiplied, so transparent pixels don't darken their neighbors. Each image's `Premultiplied` flag says how it is stored, and the blur converts as needed. Give `dst` the `Premultiplied` flag unless you need straight alpha.
 - **Orientation:** texels keep their order. When `src` is stored bottom-up, as a GL framebuffer is, create `dst` with `Flipy` so it is drawn the right way up. Vulkan images are top-down.

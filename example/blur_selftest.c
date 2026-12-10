@@ -183,6 +183,34 @@ int blurSelfTestVerify(const unsigned char* rgba, int width, int height, int top
             }
             continue;
         }
+        if (blurSelfTestDirection[k] != 0) {
+            // Along the blurred axis every line is the same falling profile (that of the 32-wide white run);
+            // across it the quadrant edge stays a sharp step at 32.
+            const int horiz = blurSelfTestDirection[k] == 1;
+            int i, j;
+            for (i = 0; i < size; ++i) {
+                const int edge = horiz ? px(&f, ox + i, oy + 31, 0) : px(&f, ox + 31, oy + i, 0);
+                for (j = 0; j < size; ++j) {
+                    const int v = horiz ? px(&f, ox + i, oy + j, 0) : px(&f, ox + j, oy + i, 0);
+                    if (j < 32 ? abs(v - edge) > 3 : v > 2) {
+                        snprintf(msg, msgSize, "cell %d not sharp across the blur at (%d,%d): %d", k, horiz ? i : j, horiz ? j : i, v);
+                        return 0;
+                    }
+                }
+            }
+            for (i = 0; i < size; ++i) row[i] = horiz ? px(&f, ox + i, oy + size / 4, 0) : px(&f, ox + size / 4, oy + i, 0);
+            if (blurSelfTestRadius[k] <= 8.0f) {
+                if (!checkProfile(row, size, blurSelfTestRadius[k], k, horiz ? "horizontal" : "vertical", msg, msgSize)) return 0;
+            } else {
+                for (i = 0; i + 1 < size; ++i) {
+                    if (row[i + 1] > row[i] + 2 || row[0] > 200 || row[size - 1] < 30) {
+                        snprintf(msg, msgSize, "cell %d not a smooth wide blur at %d: %d -> %d", k, i, row[i], row[i + 1]);
+                        return 0;
+                    }
+                }
+            }
+            continue;
+        }
         for (x = 0; x < size; ++x) row[x] = px(&f, ox + x, oy + size / 4, 0);
         for (y = 0; y < size; ++y) col[y] = px(&f, ox + size / 4, oy + y, 0);
         if (!checkProfile(row, size, 3.0, k, "horizontal", msg, msgSize)) return 0;

@@ -315,6 +315,59 @@ static void combineSteps()
     }
 }
 
+// Directional blur: one axis only, so half the passes of the 2D blur; Kawase (isotropic) plans as Gaussian.
+static void directionPlans()
+{
+    for (int type : {0, 1, 2}) {
+        for (int dir : {1, 2}) {
+            int t = type;
+            float sx = 8.0f, sy = 8.0f;
+            CHECK(nvg__blurApplyDirection(dir, &t, &sx, &sy) == 1);
+            CHECK(t == (type == 1 ? 0 : type));
+            CHECK(dir == 1 ? (sx == 8.0f && sy == 0.0f) : (sx == 0.0f && sy == 8.0f));
+            NVGblurPlan plan, both;
+            CHECK(nvg__blurMakePlan(t, sx, sy, 0, &plan) == 1);
+            CHECK(nvg__blurMakePlan(t, 8.0f, 8.0f, 0, &both) == 1);
+            CHECK(plan.npasses * 2 == both.npasses);
+            for (int i = 0; i < plan.npasses; ++i) CHECK(plan.passes[i].kind == (dir == 1 ? NVG_BLURPASS_LINEAR_H : NVG_BLURPASS_LINEAR_V));
+        }
+    }
+    int t = 0;
+    float sx = 8.0f, sy = 8.0f;
+    CHECK(nvg__blurApplyDirection(0, &t, &sx, &sy) == 1);
+    CHECK(t == 0 && sx == 8.0f && sy == 8.0f);
+    t = 1;
+    CHECK(nvg__blurApplyDirection(0, &t, &sx, &sy) == 1);
+    CHECK(t == 1);
+    CHECK(nvg__blurApplyDirection(3, &t, &sx, &sy) == 0);
+    CHECK(nvg__blurApplyDirection(-1, &t, &sx, &sy) == 0);
+}
+
+// A large one-axis blur works at a reduced size along that axis only: the other axis keeps its full
+// resolution, so it is not softened by the down- and upsampling.
+static void directionKeepsOtherAxis()
+{
+    for (int dir : {1, 2}) {
+        for (int type : {0, 2}) {
+            NVGblurPlan plan;
+            CHECK(nvg__blurMakePlan(type, dir == 1 ? 40.0f : 0.0f, dir == 2 ? 40.0f : 0.0f, 0, &plan) == 1);
+            CHECK(plan.levels >= 1);
+            NVGblurStep steps[NVG_BLUR_MAX_STEPS];
+            const int n = nvg__blurMakeSteps(&plan, 128, 96, 128, 96, 1, 1, 0, steps);
+            checkChain(steps, n, 1, 1);
+            bool reduced = false;
+            for (int i = 0; i < n; ++i) {
+                if (dir == 1) CHECK(steps[i].h == 96);
+                if (dir == 2) CHECK(steps[i].w == 128);
+                if (dir == 1 && steps[i].w < 128) reduced = true;
+                if (dir == 2 && steps[i].h < 96) reduced = true;
+            }
+            CHECK(reduced);
+            CHECK(steps[n - 1].w == 128 && steps[n - 1].h == 96);
+        }
+    }
+}
+
 int main()
 {
     stepsPremultiplyFirstAtSourceSize();
@@ -331,6 +384,8 @@ int main()
     stepsChain();
     stepsInPlace();
     stepsDownsampleSizes();
+    directionPlans();
+    directionKeepsOtherAxis();
     if (gFailures) {
         std::printf("test_blur_plan: %d failure(s)\n", gFailures);
         return 1;

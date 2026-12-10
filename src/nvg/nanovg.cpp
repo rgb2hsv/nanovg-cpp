@@ -887,11 +887,12 @@ static bool blurImageWith(const Params& p, bool inFrame, int src, int dst, const
 {
     if (p.renderBlurImage == nullptr || inFrame) return false;
     const int type = static_cast<int>(params.type);
+    const int direction = static_cast<int>(params.direction);
     // The radius comparisons are false for NaN; the upper bound rejects infinity.
-    if (type < 0 || type > 2 || !(params.radius >= 0.0f && params.radius <= 3.4e38f) || params.passes < 0) return false;
+    if (type < 0 || type > 2 || direction < 0 || direction > 2 || !(params.radius >= 0.0f && params.radius <= 3.4e38f) || params.passes < 0) return false;
     int w = 0, h = 0;
     if (!p.renderGetTextureSize(p.userPtr, src, &w, &h) || !p.renderGetTextureSize(p.userPtr, dst, &w, &h)) return false;
-    return p.renderBlurImage(p.userPtr, src, dst, type, params.radius, params.passes, amount) == 1;
+    return p.renderBlurImage(p.userPtr, src, dst, type, params.radius, params.passes, direction, amount) == 1;
 }
 
 bool Context::blurImage(int src, int dst, const BlurParams& params)

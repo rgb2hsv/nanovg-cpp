@@ -24,7 +24,7 @@ bool blurSelfTestCreate(nvg::Context& vg, BlurSelfTest& t)
             t.src[k] = vg.createImageRGBA(BLUR_SELFTEST_SIZE, BLUR_SELFTEST_SIZE, k == 4 ? target : (k == 5 ? 0 : premul), pixels.data());
         const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : (k == 7 ? BLUR_SELFTEST_LONG_DST : BLUR_SELFTEST_SIZE);
         t.dst[k] = k == 4 ? t.src[k] : vg.createImageRGBA(size, size, target, nullptr);
-        const nvg::BlurParams params{static_cast<nvg::BlurType>(blurSelfTestType[k]), blurSelfTestRadius[k], 0};
+        const nvg::BlurParams params{static_cast<nvg::BlurType>(blurSelfTestType[k]), blurSelfTestRadius[k], 0, static_cast<nvg::BlurDirection>(blurSelfTestDirection[k])};
         const nvg::Paint amount = vg.linearGradient(BLUR_SELFTEST_VAR_X0, 0, BLUR_SELFTEST_VAR_X1, 0, nvg::rgba(0, 0, 0, 0), nvg::rgba(0, 0, 0, 255));
         if (!(k == 8 ? vg.blurImage(t.src[k], t.dst[k], params, amount) : vg.blurImage(t.src[k], t.dst[k], params))) {
             std::printf("blur self-test: blurImage failed for cell %d\n", k);

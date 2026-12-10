@@ -13,7 +13,7 @@ int nvgBlurSelfTestCreate(NVGcontext* vg, NVGblurSelfTest* t)
     blurSelfTestFlatSource(flat);
     for (k = 0; k < BLUR_SELFTEST_CELLS; ++k) {
         const int size = k == 3 ? BLUR_SELFTEST_SIZE / 2 : (k == 7 ? BLUR_SELFTEST_LONG_DST : BLUR_SELFTEST_SIZE);
-        NVGblurParams params;
+        NVGblurParams params = {0};
         if (k == 8)
             blurSelfTestStripes(pixels);
         else
@@ -27,6 +27,7 @@ int nvgBlurSelfTestCreate(NVGcontext* vg, NVGblurSelfTest* t)
         params.type = blurSelfTestType[k];
         params.radius = blurSelfTestRadius[k];
         params.passes = 0;
+        params.direction = blurSelfTestDirection[k];
         if (!(k == 8 ? nvgBlurImageVariable(vg, t->src[k], t->dst[k], &params, nvgLinearGradient(vg, BLUR_SELFTEST_VAR_X0, 0, BLUR_SELFTEST_VAR_X1, 0, nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 255)))
                      : nvgBlurImage(vg, t->src[k], t->dst[k], &params))) {
             printf("blur self-test: nvgBlurImage failed for cell %d\n", k);

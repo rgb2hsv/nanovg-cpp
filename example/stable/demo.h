@@ -39,6 +39,7 @@ void renderClassicDemo(NVGcontext* vg, float x, float y, float width, float heig
 typedef struct FrostedState {
     int on;            // frosted-glass panels shown: F, or a click on the "blurImage" demo cell
     int type;          // enum NVGblurType, cycled with B
+    int direction;     // enum NVGblurDirection, cycled with H
     double interval;   // seconds between refreshes; 0 = every frame. [ and ] halve / double it.
     double lastRefresh;
     int force;         // refresh on the next frame (new images, type change)
@@ -70,7 +71,7 @@ int frostedRefreshDue(const FrostedState* f, double t);
 void frostedRefreshed(FrostedState* f, double t);
 // Updates blursPerSecond; call once per frame.
 void frostedTick(FrostedState* f, double t);
-// Handles F, B, [, ], E and D (GLFW key codes). Returns nonzero if the key was one of them.
+// Handles F, B, H, [, ], E and D (GLFW key codes). Returns nonzero if the key was one of them.
 int frostedKey(FrostedState* f, int key);
 // Handles a click at (mx, my) in a demo window of width x height: the "blurImage" cell turns the frosted-glass panels
 // on or off, the "blurImage(amount)" cell depth of field. Returns nonzero if the click hit one of the two.
